@@ -1082,12 +1082,12 @@ typedef struct xmax_upload_options {
     uint32_t struct_size;
 
     /**
-     * The source filename for MIME type inference, optional for file uploads and required for byte uploads.
+     * Source filename for generic and video uploads. Typed image uploads ignore this field.
      */
     const char* file_name;
 
     /**
-     * An optional MIME type; NULL or empty infers it from the filename extension.
+     * Optional MIME type for generic and video uploads. Typed image uploads infer it from the image.
      */
     const char* content_type;
 
@@ -3127,7 +3127,7 @@ typedef void (XMAX_CALL *xmax_storage_progress_fn)(
 enum {
 
     /**
-     * An image; the caller may request an image safety check.
+     * An image uploaded unchanged, with its MIME type detected from the image header.
      */
     XMAX_STORAGE_MEDIA_IMAGE = 1,
 
@@ -3150,7 +3150,7 @@ enum {
  * @param[in] path A UTF-8 file path, or null when uploading bytes.
  * @param[in] data Borrowed encoded bytes, or null when uploading a file.
  * @param[in] length The byte count, or zero when uploading a file.
- * @param[in] options The sized filename, MIME type, and optional image safety policy.
+ * @param[in] options Upload settings. For images only the safety flag is used after checking struct_size.
  * @param[in] media_kind The expected media category, image or video.
  * @param[out] out Receives an owned upload result; cleared on failure.
  * @param[in] progress The optional byte progress callback.

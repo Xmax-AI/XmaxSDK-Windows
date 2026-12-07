@@ -2290,29 +2290,29 @@ xmax_result XMAX_CALL xmax_storage_upload_media(
         require(compression || media_kind == XMAX_STORAGE_MEDIA_IMAGE || media_kind == XMAX_STORAGE_MEDIA_VIDEO,
                 XMAX_INVALID_ARGUMENT, "Invalid media type");
         const bool image = compression || media_kind == XMAX_STORAGE_MEDIA_IMAGE;
-        const std::string name = options->file_name ? options->file_name :
-            path ? std::filesystem::u8path(path).filename().u8string() : "";
-        auto type = options->content_type ? std::string(options->content_type) : std::string{};
-        if (type.empty())
-            type = StorageService::content_type(name);
-        else
-            type = trim_utf8_whitespace(type);
-        std::transform(type.begin(), type.end(), type.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
-        require(!name.empty() && type.find_first_of("\r\n") == std::string::npos &&
-                    type.rfind(image ? "image/" : "video/", 0) == 0,
-                XMAX_INVALID_ARGUMENT, image ? "Expected an image content type" : "Expected a video content type");
         const auto report = [progress, user_data](uint64_t bytes, uint64_t total) {
             if (progress) progress(user_data, bytes, total);
         };
         const auto cancelled = [cancel, user_data] { return cancel && cancel(user_data) != 0; };
         const bool safety = options->check_image_safety != 0;
         StoredFile file;
-        if (compression)
-            file = storage->storage->upload_jpeg(path, data, length, name, safety, report, cancelled);
-        else if (path)
-            file = storage->storage->upload_file(path, name, type, safety, report, cancelled, true);
-        else
-            file = storage->storage->upload_data(data, length, name, type, safety, report, cancelled, true);
+        if (image) {
+            file = storage->storage->upload_image(path, data, length, safety, compression, report, cancelled);
+        } else {
+            const std::string name = options->file_name ? options->file_name :
+                path ? std::filesystem::u8path(path).filename().u8string() : "";
+            auto type = options->content_type ? std::string(options->content_type) : std::string{};
+            if (type.empty())
+                type = StorageService::content_type(name);
+            else
+                type = trim_utf8_whitespace(type);
+            std::transform(type.begin(), type.end(), type.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
+            require(!name.empty() && type.find_first_of("\r\n") == std::string::npos &&
+                        type.rfind("video/", 0) == 0,
+                    XMAX_INVALID_ARGUMENT, "Expected a video content type");
+            file = path ? storage->storage->upload_file(path, name, type, safety, report, cancelled, true)
+                        : storage->storage->upload_data(data, length, name, type, safety, report, cancelled, true);
+        }
         *out = new xmax_uploaded_file_impl{std::move(file)};
     });
 }

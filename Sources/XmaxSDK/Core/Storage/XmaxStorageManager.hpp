@@ -10,7 +10,6 @@
 
 #pragma once
 #include "Service/Storage/StorageService.hpp"
-#include "Foundation/Media/UploadImage.hpp"
 #include <mutex>
 
 namespace xmax::detail {
@@ -127,15 +126,13 @@ class XmaxStorageManager {
         }, report, caller_cancelled, parallel);
     }
 
-    /** Prepare the JPEG within the same cancellation and progress scope as its upload. */
-    StoredFile upload_jpeg(
-        const char* path, const uint8_t* data, size_t length, const std::string& name, bool safety,
+    /** Keep image preparation and upload in one cancellation and progress scope. */
+    StoredFile upload_image(
+        const char* path, const uint8_t* data, size_t length, bool safety, bool compression,
         const TransferProgress& report, const Cancel& caller_cancelled
     ) {
         return run([&](const Cancel& cancel, const TransferProgress& progress) {
-            require(!cancel(), XMAX_CANCELLED, "Upload cancelled");
-            auto jpeg = encode_upload_jpeg(path, data, length, cancel);
-            return service_.upload(std::move(jpeg), name, "image/jpeg", safety, cancel, progress);
+            return service_.upload_image(path, data, length, safety, compression, cancel, progress);
         }, report, caller_cancelled, true);
     }
 

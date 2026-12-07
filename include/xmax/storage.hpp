@@ -158,16 +158,14 @@ class storage : public detail::owner<xmax_storage, xmax_storage_destroy> {
      * Uploads a local image.
      *
      * @param[in] path The UTF-8 path to the encoded file.
-     * @param[in] content_type Optional MIME type; empty uses the file extension.
      * @param[in] safety_check Check image safety after upload.
-     * @param[in] compression Encode as JPEG at quality 90 within 2,073,600 pixels. False preserves the original bytes.
+     * @param[in] compression Encode as JPEG at quality 90 within 2,073,600 pixels. False detects the format from the header and preserves the original bytes.
      * @param[in] callbacks Optional progress and cancellation callbacks for this transfer.
      * @return Owned metadata for the uploaded object.
      * @see xmax_storage_upload_media
      */
     uploaded_file upload_image(
         const std::string& path,
-        const std::string& content_type = {},
         bool safety_check = false,
         bool compression = true,
         storage_transfer_callbacks callbacks = {}
@@ -175,7 +173,7 @@ class storage : public detail::owner<xmax_storage, xmax_storage_destroy> {
         const xmax_upload_options options{
             sizeof(options),
             nullptr,
-            content_type.empty() ? nullptr : content_type.c_str(),
+            nullptr,
             safety_check
         };
         return upload_media(
@@ -193,10 +191,8 @@ class storage : public detail::owner<xmax_storage, xmax_storage_destroy> {
      *
      * @param[in] data The encoded bytes borrowed for the duration of the call.
      * @param[in] size The accessible byte count.
-     * @param[in] filename The UTF-8 source filename used for MIME type inference.
-     * @param[in] content_type The image MIME type.
      * @param[in] safety_check Check image safety after upload.
-     * @param[in] compression Encode as JPEG at quality 90 within 2,073,600 pixels. False preserves the original bytes.
+     * @param[in] compression Encode as JPEG at quality 90 within 2,073,600 pixels. False detects the format from the header and preserves the original bytes.
      * @param[in] callbacks Optional progress and cancellation callbacks for this transfer.
      * @return Owned metadata for the uploaded object.
      * @see xmax_storage_upload_media
@@ -204,16 +200,14 @@ class storage : public detail::owner<xmax_storage, xmax_storage_destroy> {
     uploaded_file upload_image(
         const uint8_t* data,
         size_t size,
-        const std::string& filename,
-        const std::string& content_type,
         bool safety_check = false,
         bool compression = true,
         storage_transfer_callbacks callbacks = {}
     ) {
         const xmax_upload_options options{
             sizeof(options),
-            filename.c_str(),
-            content_type.empty() ? nullptr : content_type.c_str(),
+            nullptr,
+            nullptr,
             safety_check
         };
         return upload_media(
@@ -333,6 +327,12 @@ class storage : public detail::owner<xmax_storage, xmax_storage_destroy> {
     }
 
   private:
+
+    // Reject legacy string literals instead of silently converting them to safety_check = true.
+    template<class... Args>
+    void upload_image(const std::string&, const char*, Args&&...) = delete;
+    template<class... Args>
+    void upload_image(const uint8_t*, size_t, const char*, Args&&...) = delete;
 
     /**
      * Forwards a typed upload with the operation's byte source and callbacks.

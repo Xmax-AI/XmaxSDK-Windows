@@ -58,6 +58,12 @@ class StorageService {
         const TransferProgress& progress
     );
 
+    /** Detect image format from the input or encode it as JPEG before uploading. */
+    StoredFile upload_image(
+        const char* path, const uint8_t* data, size_t length, bool safety, bool compression,
+        const Cancel& cancel, const TransferProgress& progress
+    );
+
     /**
      * Reads a local encoded image or video and uploads it using the supplied metadata.
      *
@@ -111,10 +117,14 @@ class StorageService {
 
   private:
 
+    /** Stream a file, inspecting its image header when no MIME type was supplied. */
+    StoredFile upload_stream(
+        const std::string& path, std::string type, bool safety, const Cancel& cancel, const TransferProgress& progress
+    );
+
     /** Uploads a body after validating metadata and obtaining temporary COS credentials. */
     StoredFile upload_source(
         HttpRequest request,
-        std::string name,
         std::string type,
         bool safety,
         const Cancel& cancel,

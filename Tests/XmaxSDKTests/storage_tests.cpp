@@ -169,7 +169,7 @@ static void image_upload_options() {
     bmp[2] = 54; bmp[4] = 108;
     bmp[10] = 54; bmp[14] = 40; bmp[19] = 8;
     bmp[22] = 128; bmp[23] = 4; bmp[26] = 1; bmp[28] = 24;
-    storage.upload_image(bmp.data(), bmp.size(), "photo.bmp", "image/bmp");
+    storage.upload_image(bmp.data(), bmp.size());
     CHECK(http->calls.size() == 2);
     check_jpeg(http->calls.back(), 1920, 1080);
     auto jpeg = http->calls.back().body;
@@ -178,16 +178,20 @@ static void image_upload_options() {
                          1,0,0x12,1,3,0,1,0,0,0,6,0,0,0,0,0,0,0};
     jpeg.insert(2, reinterpret_cast<const char*>(exif), sizeof(exif));
     Folder folder;
-    const auto path = folder.path / "photo #1.jpg";
+    const auto path = folder.path / "photo #1.png";
     std::ofstream(path, std::ios::binary).write(jpeg.data(), jpeg.size());
-    storage.upload_image(path.u8string(), "", true);
+    storage.upload_image(path.u8string(), true);
     CHECK(http->calls.size() == 5 && http->calls.back().url.find("/cos/image/check") != std::string::npos);
     check_jpeg(http->calls[3], 1080, 1920);
-    storage.upload_image(reinterpret_cast<const uint8_t*>(jpeg.data()), jpeg.size(), "raw.jpg", "image/jpeg", false, false);
+    storage.upload_image(reinterpret_cast<const uint8_t*>(jpeg.data()), jpeg.size(), false, false);
     CHECK(http->calls.size() == 7 && http->calls.back().body == jpeg);
-    storage.upload_image(path.u8string(), "", true, false);
+    check_jpeg(http->calls.back(), 1920, 1080);
+    storage.upload_image(path.u8string(), true, false);
     CHECK(http->calls.size() == 10 && http->streamed_size == jpeg.size());
     CHECK(http->streamed_prefix == jpeg.substr(0, 5));
+    const auto& headers = http->calls[8].headers;
+    CHECK(std::find(headers.begin(), headers.end(),
+                    std::make_pair(std::string("Content-Type"), std::string("image/jpeg"))) != headers.end());
     // A fully transparent black PNG should produce the same JPEG as opaque white.
     const uint8_t transparent[]{
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0,
@@ -199,12 +203,33 @@ static void image_upload_options() {
         0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0,
         11, 73, 68, 65, 84, 120, 156, 99, 248, 15, 4, 0, 9, 251, 3, 253, 251, 94,
         107, 43, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130};
-    storage.upload_image(transparent, sizeof(transparent), "transparent.png", "image/png");
+    storage.upload_image(transparent, sizeof(transparent));
     check_jpeg(http->calls.back(), 1, 1);
     const auto flattened = http->calls.back().body;
-    storage.upload_image(white, sizeof(white), "white.png", "image/png");
+    storage.upload_image(white, sizeof(white));
     CHECK(http->calls.back().body == flattened);
-
+    const auto extensionless = folder.path / "reference";
+    std::ofstream(extensionless, std::ios::binary).write(reinterpret_cast<const char*>(white), sizeof(white));
+    storage.upload_image(extensionless.u8string());
+    check_jpeg(http->calls.back(), 1, 1);
+    storage.upload_image(extensionless.u8string(), false, false);
+    CHECK(http->streamed_size == sizeof(white));
+    storage.upload_image(white, sizeof(white), false, false);
+    CHECK(http->calls.back().body == std::string(reinterpret_cast<const char*>(white), sizeof(white)));
+    for (size_t i : {http->calls.size() - 3, http->calls.size() - 1}) {
+        const auto& fields = http->calls[i].headers;
+        CHECK(std::find(fields.begin(), fields.end(),
+                        std::make_pair(std::string("Content-Type"), std::string("image/png"))) != fields.end());
+    }
+    const auto count = http->calls.size();
+    const uint8_t invalid[]{0, 1, 2};
+    try {
+        storage.upload_image(invalid, sizeof(invalid), false, false);
+        CHECK(false);
+    } catch (const xmax::error& error) {
+        CHECK(error.code() == XMAX_MEDIA_ERROR);
+    }
+    CHECK(http->calls.size() == count);
 }
 
 static void upload_file_and_atomic_download() {

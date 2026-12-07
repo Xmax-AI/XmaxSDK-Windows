@@ -10,9 +10,11 @@
 
 #include "Service/Storage/StorageService.hpp"
 #include "Foundation/Crypto/Sha1.hpp"
+#include "Foundation/Media/UploadImage.hpp"
 #include "Foundation/Runtime/RuntimeInfo.hpp"
 #include "Foundation/Text/Utf8.hpp"
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
@@ -25,6 +27,54 @@
 #endif
 namespace xmax::detail {
 namespace {
+
+constexpr size_t image_header_size = 4096;
+
+// Inspect the same bounded prefix for streamed files and memory uploads. No decoder is
+// required for pass-through uploads, including formats with optional system codecs.
+std::string image_content_type(std::string_view header) {
+    using namespace std::string_view_literals;
+    const auto starts = [&](std::string_view magic) { return header.substr(0, magic.size()) == magic; };
+    if (starts("\xff\xd8\xff"sv)) return "image/jpeg";
+    if (starts("\x89PNG\r\n\x1a\n"sv)) return "image/png";
+    if (starts("GIF87a") || starts("GIF89a")) return "image/gif";
+    if (starts("BM") && header.size() >= 26) return "image/bmp";
+    if (starts("II*\0"sv) || starts("MM\0*"sv)) return "image/tiff";
+    if (header.size() >= 16 && starts("RIFF") && header.substr(8, 4) == "WEBP") return "image/webp";
+
+    // ISO BMFF stores the major brand first, followed by a minor version and compatible brands.
+    if (header.size() >= 16 && header.substr(4, 4) == "ftyp") {
+        size_t box_size = 0;
+        for (unsigned i = 0; i < 4; ++i)
+            box_size = (box_size << 8) | static_cast<unsigned char>(header[i]);
+        bool heif = false, heic = false;
+        for (size_t i = 8; i + 4 <= std::min(box_size, header.size()); i += 4) {
+            if (i == 12) continue;
+            const auto brand = header.substr(i, 4);
+            if (brand == "avif" || brand == "avis") return "image/avif";
+            if (brand == "heic" || brand == "heix" || brand == "hevc" || brand == "hevx") heic = true;
+            if (brand == "mif1" || brand == "msf1") heif = true;
+        }
+        if (heic) return "image/heic";
+        if (heif) return "image/heif";
+    }
+
+    if (starts("\xef\xbb\xbf"sv)) header.remove_prefix(3);
+    while (!header.empty()) {
+        const auto offset = header.find_first_not_of(" \t\r\n");
+        if (offset == std::string_view::npos) break;
+        header.remove_prefix(offset);
+        if (starts("<svg") && header.size() > 4 && " \t\r\n/>"sv.find(header[4]) != std::string_view::npos)
+            return "image/svg+xml";
+        const auto end = starts("<?xml") ? "?>"sv : starts("<!--") ? "-->"sv :
+                         starts("<!DOCTYPE svg") ? ">"sv : ""sv;
+        if (end.empty()) break;
+        const auto pos = header.find(end);
+        if (pos == std::string_view::npos) break;
+        header.remove_prefix(pos + end.size());
+    }
+    throw Error(XMAX_MEDIA_ERROR, "Unrecognized image format");
+}
 
 std::string storage_uuid() {
     auto hex = random_id();
@@ -277,14 +327,37 @@ StoredFile StorageService::upload(
     const Cancel& cancel,
     const TransferProgress& progress
 ) {
+    require(!name.empty(), XMAX_INVALID_ARGUMENT, "Media filename must be nonempty");
+    if (type.empty())
+        type = content_type(name);
     HttpRequest request;
     request.body = std::move(data);
-    return upload_source(std::move(request), std::move(name), std::move(type), safety, cancel, progress);
+    return upload_source(std::move(request), std::move(type), safety, cancel, progress);
+}
+
+StoredFile StorageService::upload_image(
+    const char* path, const uint8_t* data, size_t length, bool safety, bool compression,
+    const Cancel& cancel, const TransferProgress& progress
+) {
+    require(!cancel(), XMAX_CANCELLED, "Upload cancelled");
+    if (!compression && path)
+        return upload_stream(path, {}, safety, cancel, progress);
+
+    HttpRequest request;
+    std::string type;
+    if (compression) {
+        request.body = encode_upload_jpeg(path, data, length, cancel);
+        type = "image/jpeg";
+    } else {
+        const auto* bytes = reinterpret_cast<const char*>(data);
+        type = image_content_type({bytes, std::min(length, image_header_size)});
+        request.body.assign(bytes, length);
+    }
+    return upload_source(std::move(request), std::move(type), safety, cancel, progress);
 }
 
 StoredFile StorageService::upload_source(
     HttpRequest request,
-    std::string name,
     std::string type,
     bool safety,
     const Cancel& cancel,
@@ -295,9 +368,6 @@ StoredFile StorageService::upload_source(
         XMAX_CANCELLED,
         "Upload cancelled"
     );
-
-    if (type.empty())
-        type = content_type(name);
 
     type = lower(std::string(trim_utf8_whitespace(type)));
 
@@ -321,9 +391,9 @@ StoredFile StorageService::upload_source(
     );
     const auto size = request.upload ? request.upload->size : request.body.size();
     require(
-        !name.empty() && size != 0,
+        size != 0,
         XMAX_INVALID_ARGUMENT,
-        "Media filename and content must be nonempty"
+        "Media content must be nonempty"
     );
 
     const auto sts = api_->request(
@@ -554,6 +624,13 @@ StoredFile StorageService::upload_file(
     if (type.empty())
         type = content_type(name);
 
+    return upload_stream(path, std::move(type), safety, cancel, progress);
+}
+
+StoredFile StorageService::upload_stream(
+    const std::string& path, std::string type, bool safety, const Cancel& cancel, const TransferProgress& progress
+) {
+    const auto file = std::filesystem::u8path(path);
     std::error_code error;
     const auto size = std::filesystem::file_size(
         file,
@@ -563,6 +640,15 @@ StoredFile StorageService::upload_file(
 
     std::ifstream stream(file, std::ios::binary);
     require(bool(stream), XMAX_IO_ERROR, "Cannot open media file");
+    if (type.empty()) {
+        std::array<char, image_header_size> header;
+        const auto count = static_cast<std::streamsize>(std::min<uintmax_t>(size, header.size()));
+        stream.read(header.data(), count);
+        require(stream.gcount() == count, XMAX_IO_ERROR, "Cannot read image header");
+        type = image_content_type({header.data(), static_cast<size_t>(count)});
+        stream.seekg(0);
+        require(bool(stream), XMAX_IO_ERROR, "Cannot rewind upload image");
+    }
     HttpRequest request;
     request.upload = HttpRequest::Upload{size, [&stream, &cancel](char* buffer, size_t count) {
         require(!cancel(), XMAX_CANCELLED, "Upload cancelled");
@@ -570,7 +656,7 @@ StoredFile StorageService::upload_file(
         require(stream.gcount() == static_cast<std::streamsize>(count), XMAX_IO_ERROR,
                 "Media file changed while reading");
     }};
-    return upload_source(std::move(request), std::move(name), std::move(type), safety, cancel, progress);
+    return upload_source(std::move(request), std::move(type), safety, cancel, progress);
 }
 
 /**

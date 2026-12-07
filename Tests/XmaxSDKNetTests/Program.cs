@@ -468,12 +468,14 @@ try
         foreach (var upload in uploads)
         {
             var parameters = upload.GetParameters();
+            Check(parameters.Length == 5 && parameters[0].Name is "path" or "data",
+                  "image uploads require only a path or image bytes");
             Check(parameters[^4].Name == "safetyCheck" && parameters[^4].DefaultValue is false &&
                   parameters[^3].Name == "compression" && parameters[^3].DefaultValue is true,
                   "image uploads default to JPEG compression without safety checks");
         }
-        await ThrowsAsync<XmaxException>(() => storage.UploadImageAsync(new byte[] { 1 }, "bad.png", "image/png"));
-        await ThrowsAsync<XmaxException>(() => storage.UploadImageAsync(new byte[] { 1 }, "wrong.mp4", "video/mp4"));
+        await ThrowsAsync<XmaxException>(() => storage.UploadImageAsync(new byte[] { 1 }));
+        await ThrowsAsync<XmaxException>(() => storage.UploadImageAsync(new byte[] { 1 }, compression: false));
         await ThrowsAsync<XmaxException>(() => storage.UploadVideoAsync(new byte[] { 1 }, "wrong.png"));
         Check((await realtime.GetStateAsync()).ConnectionState == RealtimeConnectionState.Ready, "stale generation does not disturb the current input");
     });
