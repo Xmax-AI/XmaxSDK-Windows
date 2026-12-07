@@ -33,6 +33,7 @@ xmax_module(xmax_foundation
   Foundation/Media/Audio/MicrophoneDevices.cpp
   Foundation/Media/VideoFrame.cpp
   Foundation/Media/FrameConverter.cpp
+  Foundation/Media/UploadImage.cpp
   Foundation/Render/WindowRenderer.cpp
   Foundation/Crypto/Sha1.cpp
   Foundation/Storage/PreferenceStore.cpp
@@ -51,7 +52,7 @@ if(WIN32)
     target_link_libraries(xmax_foundation PRIVATE runtimeobject)
   endif()
   target_compile_definitions(xmax_foundation PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-  target_link_libraries(xmax_foundation PRIVATE winhttp bcrypt mf mfplat mfreadwrite mfuuid ole32 gdi32 msimg32 user32 shell32 uuid)
+  target_link_libraries(xmax_foundation PRIVATE windowscodecs oleaut32 winhttp bcrypt mf mfplat mfreadwrite mfuuid ole32 gdi32 msimg32 user32 shell32 uuid)
 else()
   find_package(CURL REQUIRED)
   target_link_libraries(xmax_foundation PRIVATE CURL::libcurl)
@@ -60,7 +61,7 @@ else()
     set_target_properties(xmax_foundation PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
     target_sources(xmax_foundation PRIVATE Foundation/Media/Camera/AVFoundationCamera.mm)
     set_source_files_properties(Foundation/Media/Camera/AVFoundationCamera.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_link_libraries(xmax_foundation PRIVATE "-framework Foundation" "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" objc)
+    target_link_libraries(xmax_foundation PRIVATE "-framework ImageIO" "-framework CoreGraphics" "-framework Foundation" "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" objc)
   else()
     target_sources(xmax_foundation PRIVATE Foundation/Media/Camera/UnavailableCamera.cpp)
   endif()
@@ -241,6 +242,8 @@ if(BUILD_TESTING)
   target_link_libraries(xmax_alignment_tests PRIVATE XmaxSDK)
   # Compile the C boundary into the injected-backend fixture so its C++ RTTI and platform adapters have
   # one owner. Installed C and C++ consumers separately exercise the actual shared-library boundary.
+  target_sources(xmax_storage_tests PRIVATE CAPI/xmax_c_api.cpp)
+  target_compile_definitions(xmax_storage_tests PRIVATE XMAX_BUILDING_SDK=1 XMAX_VERSION="${PROJECT_VERSION}")
   target_sources(xmax_credit_balance_tests PRIVATE CAPI/xmax_c_api.cpp)
   target_compile_definitions(xmax_credit_balance_tests PRIVATE XMAX_BUILDING_SDK=1 XMAX_VERSION="${PROJECT_VERSION}")
   target_sources(xmax_realtime_extensions_tests PRIVATE CAPI/xmax_c_api.cpp)

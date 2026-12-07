@@ -904,7 +904,7 @@ void XLabController::upload(const QString& id, const QUrl& file, const QString& 
             xmax_uploaded_file uploaded = nullptr;
             const xmax_upload_options options{sizeof(options), nullptr, nullptr, 0};
             const auto result = xmax_storage_upload_media(
-                job->storage, path.constData(), nullptr, 0, &options, XMAX_STORAGE_MEDIA_IMAGE, &uploaded,
+                job->storage, path.constData(), nullptr, 0, &options, XMAX_STORAGE_MEDIA_IMAGE_JPEG, &uploaded,
                 [](void* context, uint64_t done, uint64_t total) {
                     if (total)
                         static_cast<SdkUploadJob*>(context)->progress = double(done) / double(total);

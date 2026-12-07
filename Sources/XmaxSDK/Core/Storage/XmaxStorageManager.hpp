@@ -10,6 +10,7 @@
 
 #pragma once
 #include "Service/Storage/StorageService.hpp"
+#include "Foundation/Media/UploadImage.hpp"
 #include <mutex>
 
 namespace xmax::detail {
@@ -56,7 +57,7 @@ class XmaxStorageManager {
      * Uploads a local encoded file while tracking progress and cancellation.
      *
      * @param[in] path The UTF-8 path to an encoded local image or video file.
-     * @param[in] name The filename used for object metadata and MIME type inference.
+     * @param[in] name The source filename used for MIME type inference.
      * @param[in] type An optional MIME type; empty infers the type from the filename.
      * @param[in] safety Whether to perform a safety check when uploading an image.
      *
@@ -89,7 +90,7 @@ class XmaxStorageManager {
      * @param[in] bytes The encoded bytes to process; they must remain valid until this synchronous call
      * returns.
      * @param[in] size The accessible or pending byte count.
-     * @param[in] name The filename used for object metadata and MIME type inference.
+     * @param[in] name The source filename used for MIME type inference.
      * @param[in] type An optional MIME type; empty infers the type from the filename.
      * @param[in] safety Whether to perform a safety check when uploading an image.
      *
@@ -124,6 +125,18 @@ class XmaxStorageManager {
                 progress
             );
         }, report, caller_cancelled, parallel);
+    }
+
+    /** Prepare the JPEG within the same cancellation and progress scope as its upload. */
+    StoredFile upload_jpeg(
+        const char* path, const uint8_t* data, size_t length, const std::string& name, bool safety,
+        const TransferProgress& report, const Cancel& caller_cancelled
+    ) {
+        return run([&](const Cancel& cancel, const TransferProgress& progress) {
+            require(!cancel(), XMAX_CANCELLED, "Upload cancelled");
+            auto jpeg = encode_upload_jpeg(path, data, length, cancel);
+            return service_.upload(std::move(jpeg), name, "image/jpeg", safety, cancel, progress);
+        }, report, caller_cancelled, true);
     }
 
     /**

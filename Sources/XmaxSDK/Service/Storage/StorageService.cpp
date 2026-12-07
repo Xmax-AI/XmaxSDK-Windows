@@ -9,7 +9,6 @@
 //
 
 #include "Service/Storage/StorageService.hpp"
-#include "Service/Storage/StorageFileName.hpp"
 #include "Foundation/Crypto/Sha1.hpp"
 #include "Foundation/Runtime/RuntimeInfo.hpp"
 #include "Foundation/Text/Utf8.hpp"
@@ -18,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <string_view>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -25,6 +25,16 @@
 #endif
 namespace xmax::detail {
 namespace {
+
+std::string storage_uuid() {
+    auto hex = random_id();
+    // Set the UUIDv4 version and variant bits on the 16 random bytes.
+    hex[12] = '4';
+    constexpr std::string_view digits = "0123456789abcdef";
+    hex[16] = "89ab"[digits.find(hex[16]) & 3];
+    return hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-" + hex.substr(12, 4) + "-" +
+           hex.substr(16, 4) + "-" + hex.substr(20);
+}
 
 /**
  * Executes storage byte requests and redacts transport errors while credential protection is active.
@@ -205,7 +215,7 @@ std::string required(
 /**
  * Infers a supported image or video MIME type from the filename extension.
  *
- * @param[in] name The filename used for object metadata and MIME type inference.
+ * @param[in] name The source filename used for MIME type inference.
  *
  * @return A supported MIME type; unsupported extensions throw an SDK error.
  */
@@ -251,7 +261,7 @@ std::string StorageService::content_type(
  * Uploads encoded bytes with temporary storage credentials and an optional image safety check.
  *
  * @param[in] data The encoded bytes to process; they must remain valid until this synchronous call returns.
- * @param[in] name The filename used for object metadata and MIME type inference.
+ * @param[in] name The source filename used for MIME type inference.
  * @param[in] type An optional MIME type; empty infers the type from the filename.
  * @param[in] safety Whether to perform a safety check when uploading an image.
  * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
@@ -260,7 +270,7 @@ std::string StorageService::content_type(
  * @return An owned upload result containing the URL, object key, and optional ETag.
  */
 StoredFile StorageService::upload(
-    const std::string& data,
+    std::string data,
     std::string name,
     std::string type,
     bool safety,
@@ -268,7 +278,7 @@ StoredFile StorageService::upload(
     const TransferProgress& progress
 ) {
     HttpRequest request;
-    request.body = data;
+    request.body = std::move(data);
     return upload_source(std::move(request), std::move(name), std::move(type), safety, cancel, progress);
 }
 
@@ -309,7 +319,6 @@ StoredFile StorageService::upload_source(
         XMAX_INVALID_ARGUMENT,
         "Image safety checks require an image"
     );
-    name = storage_file_name(name);
     const auto size = request.upload ? request.upload->size : request.body.size();
     require(
         !name.empty() && size != 0,
@@ -423,7 +432,7 @@ StoredFile StorageService::upload_source(
     const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now).count();
     const auto object = prefix +
                         std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now).count()) +
-                        "_" + random_id() + "_" + name;
+                        "_" + storage_uuid();
     const auto path = "/" + encoded(
         object,
         true
@@ -521,7 +530,7 @@ StoredFile StorageService::upload_source(
  * Reads a local encoded image or video and uploads it using the supplied metadata.
  *
  * @param[in] path The UTF-8 path to an encoded local image or video file.
- * @param[in] name The filename used for object metadata and MIME type inference.
+ * @param[in] name The source filename used for MIME type inference.
  * @param[in] type An optional MIME type; empty infers the type from the filename.
  * @param[in] safety Whether to perform a safety check when uploading an image.
  * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.

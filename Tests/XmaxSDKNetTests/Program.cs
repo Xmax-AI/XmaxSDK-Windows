@@ -463,7 +463,17 @@ try
         await ThrowsAsync<XmaxException>(() => realtime.StartGenerationAsync(original, new("prompt")));
         using var storageClient = new XmaxClient(new() { ApiKey = "offline-test" });
         await using var storage = storageClient.CreateStorageManager();
-        await ThrowsAsync<XmaxException>(() => storage.UploadImageAsync(new byte[] { 1 }, "wrong.mp4"));
+        var uploads = typeof(IXmaxStorageManaging).GetMethods().Where(m => m.Name == "UploadImageAsync").ToArray();
+        Check(uploads.Length == 2, "path and memory image uploads");
+        foreach (var upload in uploads)
+        {
+            var parameters = upload.GetParameters();
+            Check(parameters[^4].Name == "safetyCheck" && parameters[^4].DefaultValue is false &&
+                  parameters[^3].Name == "compression" && parameters[^3].DefaultValue is true,
+                  "image uploads default to JPEG compression without safety checks");
+        }
+        await ThrowsAsync<XmaxException>(() => storage.UploadImageAsync(new byte[] { 1 }, "bad.png", "image/png"));
+        await ThrowsAsync<XmaxException>(() => storage.UploadImageAsync(new byte[] { 1 }, "wrong.mp4", "video/mp4"));
         await ThrowsAsync<XmaxException>(() => storage.UploadVideoAsync(new byte[] { 1 }, "wrong.png"));
         Check((await realtime.GetStateAsync()).ConnectionState == RealtimeConnectionState.Ready, "stale generation does not disturb the current input");
     });

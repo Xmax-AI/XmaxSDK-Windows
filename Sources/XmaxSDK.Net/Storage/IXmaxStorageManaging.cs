@@ -14,65 +14,41 @@ namespace Xmax.SDK;
 public interface IXmaxStorageManaging : IAsyncDisposable
 {
     /// <summary>
-    /// Uploads a local image without performing a safety check.
+    /// Uploads a local image.
     /// </summary>
     /// <param name="path">The path to the encoded file.</param>
     /// <param name="contentType">The optional MIME type. Null infers it from the path.</param>
+    /// <param name="safetyCheck">Check the image after upload. Defaults to false.</param>
+    /// <param name="compression">Encode as JPEG at quality 90 with at most 2,073,600 pixels. Set false to upload the original bytes.</param>
     /// <param name="progress">Receives byte progress for this transfer.</param>
     /// <param name="cancellationToken">Cancels this transfer.</param>
     /// <returns>The uploaded object's URL and metadata.</returns>
     Task<UploadedFile> UploadImageAsync(
         string path,
         string? contentType = null,
+        bool safetyCheck = false,
+        bool compression = true,
         IProgress<TransferProgress>? progress = null,
         CancellationToken cancellationToken = default
     );
 
     /// <summary>
-    /// Uploads an encoded image without performing a safety check.
+    /// Uploads an encoded image.
     /// </summary>
     /// <param name="data">The encoded bytes. Keep the memory unchanged until the task completes.</param>
-    /// <param name="fileName">The object filename and MIME type hint.</param>
-    /// <param name="contentType">The optional MIME type. Null infers it from the filename.</param>
+    /// <param name="fileName">The source filename, excluded from the object key.</param>
+    /// <param name="contentType">The image MIME type.</param>
+    /// <param name="safetyCheck">Check the image after upload. Defaults to false.</param>
+    /// <param name="compression">Encode as JPEG at quality 90 with at most 2,073,600 pixels. Set false to upload the original bytes.</param>
     /// <param name="progress">Receives byte progress for this transfer.</param>
     /// <param name="cancellationToken">Cancels this transfer.</param>
     /// <returns>The uploaded object's URL and metadata.</returns>
     Task<UploadedFile> UploadImageAsync(
         ReadOnlyMemory<byte> data,
         string fileName,
-        string? contentType = null,
-        IProgress<TransferProgress>? progress = null,
-        CancellationToken cancellationToken = default
-    );
-
-    /// <summary>
-    /// Uploads a local image with a service safety check.
-    /// </summary>
-    /// <param name="path">The path to the encoded file.</param>
-    /// <param name="contentType">The optional MIME type. Null infers it from the path.</param>
-    /// <param name="progress">Receives byte progress for this transfer.</param>
-    /// <param name="cancellationToken">Cancels this transfer.</param>
-    /// <returns>The uploaded object's URL and metadata.</returns>
-    Task<UploadedFile> UploadImageWithSafetyCheckAsync(
-        string path,
-        string? contentType = null,
-        IProgress<TransferProgress>? progress = null,
-        CancellationToken cancellationToken = default
-    );
-
-    /// <summary>
-    /// Uploads an encoded image with a service safety check.
-    /// </summary>
-    /// <param name="data">The encoded bytes. Keep the memory unchanged until the task completes.</param>
-    /// <param name="fileName">The object filename and MIME type hint.</param>
-    /// <param name="contentType">The optional MIME type. Null infers it from the filename.</param>
-    /// <param name="progress">Receives byte progress for this transfer.</param>
-    /// <param name="cancellationToken">Cancels this transfer.</param>
-    /// <returns>The uploaded object's URL and metadata.</returns>
-    Task<UploadedFile> UploadImageWithSafetyCheckAsync(
-        ReadOnlyMemory<byte> data,
-        string fileName,
-        string? contentType = null,
+        string contentType,
+        bool safetyCheck = false,
+        bool compression = true,
         IProgress<TransferProgress>? progress = null,
         CancellationToken cancellationToken = default
     );
@@ -96,7 +72,7 @@ public interface IXmaxStorageManaging : IAsyncDisposable
     /// Uploads an encoded video.
     /// </summary>
     /// <param name="data">The encoded bytes. Keep the memory unchanged until the task completes.</param>
-    /// <param name="fileName">The object filename and MIME type hint.</param>
+    /// <param name="fileName">The source filename used for MIME type inference.</param>
     /// <param name="contentType">The optional MIME type. Null infers it from the filename.</param>
     /// <param name="progress">Receives byte progress for this transfer.</param>
     /// <param name="cancellationToken">Cancels this transfer.</param>

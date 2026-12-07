@@ -41,7 +41,7 @@ class StorageService {
      *
      * @param[in] data The encoded bytes to process; they must remain valid until this synchronous call
      * returns.
-     * @param[in] name The filename used for object metadata and MIME type inference.
+     * @param[in] name The source filename used for MIME type inference.
      * @param[in] content_type An optional MIME type; empty infers the type from the filename.
      * @param[in] safety Whether to perform a safety check when uploading an image.
      * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
@@ -50,7 +50,7 @@ class StorageService {
      * @return An owned upload result containing the URL, object key, and optional ETag.
      */
     StoredFile upload(
-        const std::string& data,
+        std::string data,
         std::string name,
         std::string content_type,
         bool safety,
@@ -62,7 +62,7 @@ class StorageService {
      * Reads a local encoded image or video and uploads it using the supplied metadata.
      *
      * @param[in] path The UTF-8 path to an encoded local image or video file.
-     * @param[in] name The filename used for object metadata and MIME type inference.
+     * @param[in] name The source filename used for MIME type inference.
      * @param[in] type An optional MIME type; empty infers the type from the filename.
      * @param[in] safety Whether to perform a safety check when uploading an image.
      * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
@@ -101,7 +101,7 @@ class StorageService {
     /**
      * Infers a supported image or video MIME type from the filename extension.
      *
-     * @param[in] name The filename used for object metadata and MIME type inference.
+     * @param[in] name The source filename used for MIME type inference.
      *
      * @return A supported MIME type; unsupported extensions throw an SDK error.
      */

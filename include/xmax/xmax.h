@@ -1082,7 +1082,7 @@ typedef struct xmax_upload_options {
     uint32_t struct_size;
 
     /**
-     * The object filename; optional for file uploads and required for byte uploads.
+     * The source filename for MIME type inference, optional for file uploads and required for byte uploads.
      */
     const char* file_name;
 
@@ -3134,7 +3134,10 @@ enum {
     /**
      * A video.
      */
-    XMAX_STORAGE_MEDIA_VIDEO = 2
+    XMAX_STORAGE_MEDIA_VIDEO = 2,
+
+    /** Resize to at most 2,073,600 pixels and encode as JPEG at quality 90 before upload. */
+    XMAX_STORAGE_MEDIA_IMAGE_JPEG = 3
 };
 
 /**

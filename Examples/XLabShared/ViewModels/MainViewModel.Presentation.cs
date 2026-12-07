@@ -184,7 +184,7 @@ internal sealed partial class MainViewModel
             try { item.Thumbnail = await thumbnails.LoadAsync(path); } catch (Exception) { /* uploads can still accept encoded WebP without a local codec */ }
             using var client = new XmaxClient(new() { ApiKey = sessionKey, Environment = ServiceEnvironment });
             await using var storage = client.CreateStorageManager();
-            var uploaded = await storage.UploadImageWithSafetyCheckAsync(path, cancellationToken: cancellation.Token);
+            var uploaded = await storage.UploadImageAsync(path, safetyCheck: true, cancellationToken: cancellation.Token);
             item.ReferenceUrl = uploaded.Url; item.IsUploading = false;
             if (current == revision && mode == SelectedMode && (mode != "free" || FreeReference == item)) await SelectReferenceAsync(item);
         }
