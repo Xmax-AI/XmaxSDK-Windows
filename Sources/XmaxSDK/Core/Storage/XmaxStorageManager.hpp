@@ -126,6 +126,16 @@ class XmaxStorageManager {
         }, report, caller_cancelled, parallel);
     }
 
+    /** Detect the video container and upload in the same cancellation scope. */
+    StoredFile upload_video(
+        const char* path, const uint8_t* data, size_t length,
+        const TransferProgress& report, const Cancel& caller_cancelled
+    ) {
+        return run([&](const Cancel& cancel, const TransferProgress& progress) {
+            return service_.upload_video(path, data, length, cancel, progress);
+        }, report, caller_cancelled, true);
+    }
+
     /** Keep image preparation and upload in one cancellation and progress scope. */
     StoredFile upload_image(
         const char* path, const uint8_t* data, size_t length, bool safety, bool compression,

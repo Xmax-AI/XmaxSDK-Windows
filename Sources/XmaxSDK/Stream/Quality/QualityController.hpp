@@ -16,7 +16,7 @@
 namespace xmax::detail {
 
 inline constexpr auto default_uplink_minimum_pixels =
-    model_capabilities(RealtimeModel::x2_1).minimum_input_pixels;
+    model_capabilities(RealtimeModel{}).minimum_input_pixels;
 
 /**
  * Resolves video dimensions and frame rate for a directional quality level.

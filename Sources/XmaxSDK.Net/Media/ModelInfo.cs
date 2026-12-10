@@ -15,7 +15,7 @@ namespace Xmax.SDK;
 /// </summary>
 /// <param name="Identifier">The model identifier accepted by realtime configuration.</param>
 /// <param name="DisplayName">The model display name.</param>
-/// <param name="SupportedFormats">The model-supported generation canvas sizes with their default frame rates.</param>
+/// <param name="SupportedVideoFormats">The model-supported generation canvas sizes with their default frame rates.</param>
 /// <param name="DefaultCameraFormat">The default camera output format.</param>
 /// <param name="MinimumInputPixels">The minimum area in pixels used for external media sizing and adaptive uplink encoding.</param>
 /// <param name="MaximumInputPixels">The maximum input-pixel count, expressed as width multiplied by height.</param>
@@ -23,9 +23,13 @@ namespace Xmax.SDK;
 public sealed record ModelInfo(
     string Identifier,
     string DisplayName,
-    IReadOnlyList<RealtimeVideoFormat> SupportedFormats,
+    IReadOnlyList<RealtimeVideoFormat> SupportedVideoFormats,
     RealtimeVideoFormat DefaultCameraFormat,
     uint MinimumInputPixels,
     uint MaximumInputPixels,
     uint InputSizeAlignment
-);
+)
+{
+    /// <summary>The model's default frames per second.</summary>
+    public uint DefaultFrameRate { get; init; } = DefaultCameraFormat.Fps;
+}

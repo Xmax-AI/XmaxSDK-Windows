@@ -48,33 +48,27 @@ public interface IXmaxStorageManaging : IAsyncDisposable
     );
 
     /// <summary>
-    /// Uploads a local video.
+    /// Uploads a local video, detecting the container from its header.
     /// </summary>
     /// <param name="path">The path to the encoded file.</param>
-    /// <param name="contentType">The optional MIME type. Null infers it from the path.</param>
     /// <param name="progress">Receives byte progress for this transfer.</param>
     /// <param name="cancellationToken">Cancels this transfer.</param>
     /// <returns>The uploaded object's URL and metadata.</returns>
     Task<UploadedFile> UploadVideoAsync(
         string path,
-        string? contentType = null,
         IProgress<TransferProgress>? progress = null,
         CancellationToken cancellationToken = default
     );
 
     /// <summary>
-    /// Uploads an encoded video.
+    /// Uploads an encoded video, detecting the container from its header.
     /// </summary>
     /// <param name="data">The encoded bytes. Keep the memory unchanged until the task completes.</param>
-    /// <param name="fileName">The source filename used for MIME type inference.</param>
-    /// <param name="contentType">The optional MIME type. Null infers it from the filename.</param>
     /// <param name="progress">Receives byte progress for this transfer.</param>
     /// <param name="cancellationToken">Cancels this transfer.</param>
     /// <returns>The uploaded object's URL and metadata.</returns>
     Task<UploadedFile> UploadVideoAsync(
         ReadOnlyMemory<byte> data,
-        string fileName,
-        string? contentType = null,
         IProgress<TransferProgress>? progress = null,
         CancellationToken cancellationToken = default
     );

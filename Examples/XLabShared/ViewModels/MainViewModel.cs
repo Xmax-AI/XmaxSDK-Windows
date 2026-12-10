@@ -30,17 +30,15 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
     private bool busy;
     private string status = "准备就绪 · 摄像头预览不需要 API Key", error = "", metrics = "等待视频统计";
     private CameraDevice? camera;
-    private RealtimeVideoFormat format;
     private string sessionKey = "", sessionCamera = "";
     private RealtimeModel sessionModel;
     private const XmaxEnvironment ServiceEnvironment = XmaxEnvironment.China;
     private RealtimeVideoFormat sessionFormat;
     private RealtimeVideoTrack? local, remote;
     public ObservableCollection<CameraDevice> Cameras { get; } = [];
-    public ObservableCollection<RealtimeVideoFormat> Formats { get; } = [];
     public static IReadOnlyList<RealtimeModel> Models { get; } = Array.AsReadOnly(Enum.GetValues<RealtimeModel>());
     internal const double DesktopVideoAspect = 9d / 16;
-    private RealtimeModel selectedModel = RealtimeModel.X2_1;
+    private RealtimeModel selectedModel = new RealtimeConfiguration().Model;
     private string modelDisplayName = "X2.1";
     public RealtimeModel SelectedModel
     {
@@ -48,10 +46,10 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
         set
         {
             if (!CanEdit || Active || selectedModel == value || !Models.Contains(value)) return;
-            var info = XmaxClient.GetModelInfo(value);
+            var displayName = value.DisplayName;
             selectedModel = value;
-            modelDisplayName = info.DisplayName;
-            ApplyModelFormats(info);
+            modelDisplayName = displayName;
+            Changed(nameof(SelectedFormat));
             Changed(); Changed(nameof(ModelDisplayName));
         }
     }
@@ -67,7 +65,7 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
         get => camera;
         set { camera = value; if (value is not null && !IsPreview) CameraSelectionStore.Save(value.Id); Changed(); Changed(nameof(LocalTitle)); }
     }
-    public RealtimeVideoFormat SelectedFormat { get => format; set { format = value; Changed(); } }
+    public RealtimeVideoFormat SelectedFormat => SelectedModel.DefaultCameraFormat;
     public bool Busy { get => busy; private set { busy = value; Changed(); Changed(nameof(CanEdit)); Changed(nameof(StartLabel)); RefreshCommands(); } }
     public string Status { get => status; private set { status = value; Changed(); } }
     public string Error { get => error; private set { error = value; Changed(); } }
@@ -96,19 +94,10 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
     {
         try
         {
-            ApplyModelFormats(XmaxClient.GetModelInfo(SelectedModel));
             if (!IsPreview) await GuardAsync(RefreshCamerasAsync);
         }
         catch (Exception failure) { ReportError(failure); }
     }
-    private void ApplyModelFormats(ModelInfo model)
-    {
-        Formats.Clear();
-        foreach (var item in model.SupportedFormats) Formats.Add(item);
-        SelectedFormat = Formats.DefaultIfEmpty(model.DefaultCameraFormat).MinBy(format =>
-            Math.Abs(Math.Log((double)format.Height / format.Width / DesktopVideoAspect)));
-    }
-
     public async Task RefreshCamerasAsync()
     {
         var devices = await MediaDevices.ListCameraDevicesAsync();
@@ -162,7 +151,7 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
             await BindBeautyAsync(next, current);
             preparationToken.ThrowIfCancellationRequested();
             var cameraStream = await next.CreateLocalCameraStreamAsync(
-                videoFormat: SelectedFormat,
+                videoFormat: RealtimeCameraRatio.Ratio16x9,
                 camera: RealtimeCamera.Device(SelectedCamera.Id),
                 mirror: true,
                 microphone: Microphone ? RealtimeMicrophone.SystemDefault : RealtimeMicrophone.Disabled

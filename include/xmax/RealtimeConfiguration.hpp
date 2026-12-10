@@ -21,7 +21,7 @@ struct RealtimeConfiguration {
     /**
      * The model used by this realtime controller.
      */
-    RealtimeModel model = RealtimeModel::x2_1;
+    RealtimeModel model{}; // Preserve the X2.1 default for existing integrations.
 
     /**
      * Whether connections adapt uplink and downlink quality automatically. Disabled connections start at

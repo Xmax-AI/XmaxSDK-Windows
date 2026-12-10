@@ -39,7 +39,7 @@ internal sealed partial class XmaxStorage
         compression ? JpegImage : Image,
         path,
         default,
-        new(CheckImageSafety: safetyCheck),
+        safetyCheck,
         progress,
         cancellationToken
     );
@@ -63,53 +63,47 @@ internal sealed partial class XmaxStorage
         compression ? JpegImage : Image,
         null,
         data,
-        new(CheckImageSafety: safetyCheck),
+        safetyCheck,
         progress,
         cancellationToken
     );
 
     /// <summary>
-    /// Uploads a local video.
+    /// Uploads a local video, detecting the container from its header.
     /// </summary>
     /// <param name="path">The path to the encoded file.</param>
-    /// <param name="contentType">The optional MIME type. Null infers it from the path.</param>
     /// <param name="progress">Receives byte progress for this transfer.</param>
     /// <param name="cancellationToken">Cancels this transfer.</param>
     /// <returns>The uploaded object's URL and metadata.</returns>
     public Task<UploadedFile> UploadVideoAsync(
         string path,
-        string? contentType = null,
         IProgress<TransferProgress>? progress = null,
         CancellationToken cancellationToken = default
     ) => UploadMediaAsync(
         Video,
         path,
         default,
-        new(ContentType: contentType, CheckImageSafety: false),
+        false,
         progress,
         cancellationToken
     );
 
     /// <summary>
-    /// Uploads an encoded video.
+    /// Uploads an encoded video, detecting the container from its header.
     /// </summary>
     /// <param name="data">The encoded bytes. Keep the memory unchanged until the task completes.</param>
-    /// <param name="fileName">The source filename used for MIME type inference.</param>
-    /// <param name="contentType">The optional MIME type. Null infers it from the filename.</param>
     /// <param name="progress">Receives byte progress for this transfer.</param>
     /// <param name="cancellationToken">Cancels this transfer.</param>
     /// <returns>The uploaded object's URL and metadata.</returns>
     public Task<UploadedFile> UploadVideoAsync(
         ReadOnlyMemory<byte> data,
-        string fileName,
-        string? contentType = null,
         IProgress<TransferProgress>? progress = null,
         CancellationToken cancellationToken = default
     ) => UploadMediaAsync(
         Video,
         null,
         data,
-        new(fileName, contentType, false),
+        false,
         progress,
         cancellationToken
     );
@@ -155,24 +149,21 @@ internal sealed partial class XmaxStorage
     );
 
     private Task<UploadedFile> UploadMediaAsync(int kind, string? path, ReadOnlyMemory<byte> data,
-        UploadOptions options, IProgress<TransferProgress>? progress, CancellationToken token) =>
-        operations.Run(value => UploadMedia(value, kind, path, data, options, new(progress, token)), token);
+        bool safetyCheck, IProgress<TransferProgress>? progress, CancellationToken token) =>
+        operations.Run(value => UploadMedia(value, kind, path, data, safetyCheck, new(progress, token)), token);
 
     private Task<DownloadedFile> DownloadMediaAsync(string url, string destination,
         IProgress<TransferProgress>? progress, CancellationToken token) =>
         operations.Run(value => DownloadMedia(value, url, destination, new(progress, token)), token);
 
     private static unsafe UploadedFile UploadMedia(nint value, int kind, string? path, ReadOnlyMemory<byte> data,
-        UploadOptions options, TransferCallbacks callbacks)
+        bool safetyCheck, TransferCallbacks callbacks)
     {
         using var file = new Utf8(path);
-        using var name = new Utf8(options.FileName);
-        using var type = new Utf8(options.ContentType);
         using var bytes = data.Pin();
         var native = new xmax_upload_options
         {
-            struct_size = (uint)sizeof(xmax_upload_options), file_name = name.Pointer,
-            content_type = type.Pointer, check_image_safety = options.CheckImageSafety ? 1 : 0
+            struct_size = (uint)sizeof(xmax_upload_options), check_image_safety = safetyCheck ? 1 : 0
         };
         var context = GCHandle.Alloc(callbacks);
         try

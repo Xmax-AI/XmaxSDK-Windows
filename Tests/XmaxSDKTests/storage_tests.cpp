@@ -156,6 +156,51 @@ static void check_jpeg(const HttpRequest& request, unsigned width, unsigned heig
     CHECK(word(5) == height && word(7) == width);
 }
 
+static void video_upload_headers() {
+    using namespace std::string_literals;
+    auto http = std::make_shared<StorageHttp>();
+    Config config;
+    config.key = "offline-test";
+    xmax::client client("");
+    client.get()->client = XmaxClient(config, http);
+    auto storage = client.create_storage();
+    const auto check_type = [&](const std::string& type) {
+        const auto& headers = http->calls.back().headers;
+        CHECK(std::find(headers.begin(), headers.end(), std::make_pair(std::string("Content-Type"), type)) != headers.end());
+    };
+    const auto upload = [&](const std::string& bytes) {
+        storage.upload_video(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    };
+    const auto iso = [](const std::string& brand) { return "\0\0\0\x10" "ftyp"s + brand + std::string(4, '\0'); };
+    for (const auto& pair : std::vector<std::pair<std::string, std::string>>{
+        {"isom", "video/mp4"}, {"qt  ", "video/quicktime"}, {"M4V ", "video/x-m4v"},
+        {"3gp4", "video/3gpp"}, {"3g2a", "video/3gpp2"}}) {
+        upload(iso(pair.first));
+        check_type(pair.second);
+        CHECK(http->calls.back().body == iso(pair.first));
+    }
+    upload("\x1a\x45\xdf\xa3\x87\x42\x82\x84" "webm"s);
+    check_type("video/webm");
+    upload("\x1a\x45\xdf\xa3\x8b\x42\x82\x88" "matroska"s);
+    check_type("video/x-matroska");
+    std::string ts(3 * 188, '\0');
+    for (size_t i = 0; i < ts.size(); i += 188) { ts[i] = 'G'; ts[i + 3] = 0x10; }
+    upload(ts);
+    check_type("video/mp2t");
+    Folder folder;
+    const auto path = folder.path / "misleading.mp4";
+    std::ofstream(path, std::ios::binary) << "RIFF1234AVI ";
+    storage.upload_video(path.u8string());
+    check_type("video/x-msvideo");
+    CHECK(http->streamed_prefix == "RIFF1");
+    const auto calls = http->calls.size();
+    for (const auto& bytes : {iso("avif"), iso("M4A "), "bogus"s, "\x1a\x45\xdf\xa3\x80"s}) {
+        try { upload(bytes); CHECK(false); }
+        catch (const xmax::error& e) { CHECK(e.code() == XMAX_MEDIA_ERROR); }
+    }
+    CHECK(http->calls.size() == calls);
+}
+
 static void image_upload_options() {
     auto http = std::make_shared<StorageHttp>();
     Config config;
@@ -364,6 +409,7 @@ int main() {
     for (auto test : std::vector<std::pair<const char*, void (*)()>>{
              {"SHA1 and HMAC standard vectors", crypto_vectors},
              {"upload and image safety", upload_and_safety},
+             {"video container detection", video_upload_headers},
              {"image upload options", image_upload_options},
              {"file upload and atomic download", upload_file_and_atomic_download},
              {"cancellation and busy admission", cancel_transfer},

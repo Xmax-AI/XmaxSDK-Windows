@@ -431,7 +431,7 @@ typedef struct xmax_client_config {
     const char* api_key;
 
     /**
-     * The realtime model identifier (x2.1 or x2.1-flash); NULL selects x2.1.
+     * Use x2.2 or x2.2-flash. The deprecated x2.1 and x2.1-flash remain supported. NULL selects x2.1.
      */
     const char* model;
 
@@ -1082,12 +1082,12 @@ typedef struct xmax_upload_options {
     uint32_t struct_size;
 
     /**
-     * Source filename for generic and video uploads. Typed image uploads ignore this field.
+     * Source filename for generic uploads. Typed media uploads ignore this field.
      */
     const char* file_name;
 
     /**
-     * Optional MIME type for generic and video uploads. Typed image uploads infer it from the image.
+     * Optional MIME type for generic uploads. Typed media uploads inspect the input header.
      */
     const char* content_type;
 
@@ -1254,6 +1254,22 @@ typedef enum xmax_environment {
 
 } xmax_environment;
 
+/** Camera aspect ratios resolved using the selected realtime model. */
+typedef enum xmax_camera_ratio {
+    /** Use the explicit video format or the model default. */
+    XMAX_CAMERA_RATIO_NONE = 0,
+    /** 16:9 output. */
+    XMAX_CAMERA_RATIO_16_9 = 1,
+    /** 9:16 output. */
+    XMAX_CAMERA_RATIO_9_16 = 2,
+    /** 1:1 output. */
+    XMAX_CAMERA_RATIO_1_1 = 3,
+    /** 3:4 output. */
+    XMAX_CAMERA_RATIO_3_4 = 4,
+    /** 4:3 output. */
+    XMAX_CAMERA_RATIO_4_3 = 5
+} xmax_camera_ratio;
+
 /**
  * Camera encoding-resolution presets; capture may use native device dimensions.
  */
@@ -1265,43 +1281,43 @@ typedef enum xmax_camera_preset {
     XMAX_CAMERA_PRESET_NONE = 0,
 
     /**
-     * A landscape 16:9 X2.1 frame.
+     * A landscape 16:9 standard frame.
      */
     XMAX_CAMERA_PRESET_1920_1080 = 1,
 
     /**
-     * A portrait 9:16 X2.1 frame.
+     * A portrait 9:16 standard frame.
      */
     XMAX_CAMERA_PRESET_1080_1920 = 2,
 
     /**
-     * A square X2.1 preset.
+     * A square standard preset.
      */
     XMAX_CAMERA_PRESET_1408_1408 = 3,
 
     /**
-     * A portrait 3:4 X2.1 preset.
+     * A portrait 3:4 standard preset.
      */
     XMAX_CAMERA_PRESET_1152_1536 = 4,
 
     /**
-     * A landscape 4:3 X2.1 preset.
+     * A landscape 4:3 standard preset.
      */
     XMAX_CAMERA_PRESET_1536_1152 = 5,
 
-    /** A portrait 704 by 1280 X2.1 Flash preset. */
+    /** A portrait 704 by 1280 Flash preset. */
     XMAX_CAMERA_PRESET_704_1280 = 6,
 
-    /** A landscape 1280 by 704 X2.1 Flash preset. */
+    /** A landscape 1280 by 704 Flash preset. */
     XMAX_CAMERA_PRESET_1280_704 = 7,
 
-    /** A square 960 by 960 X2.1 Flash preset. */
+    /** A square 960 by 960 Flash preset. */
     XMAX_CAMERA_PRESET_960_960 = 8,
 
-    /** A landscape 1024 by 768 X2.1 Flash preset. */
+    /** A landscape 1024 by 768 Flash preset. */
     XMAX_CAMERA_PRESET_1024_768 = 9,
 
-    /** A portrait 768 by 1024 X2.1 Flash preset. */
+    /** A portrait 768 by 1024 Flash preset. */
     XMAX_CAMERA_PRESET_768_1024 = 10
 
 } xmax_camera_preset;
@@ -1437,7 +1453,7 @@ typedef struct xmax_realtime_config {
     uint32_t struct_size;
 
     /**
-     * The model identifier copied at creation; NULL selects x2.1.
+     * The model identifier copied at creation. Use x2.2 or x2.2-flash. NULL selects the deprecated x2.1.
      */
     const char* model;
 
@@ -1454,7 +1470,7 @@ typedef struct xmax_realtime_options {
     uint32_t struct_size;
 
     /**
-     * The copied model identifier; NULL selects x2.1.
+     * Nonblank server model ID. Unknown IDs use X2.1 media capabilities locally. NULL selects X2.1.
      */
     const char* model;
 
@@ -1813,7 +1829,7 @@ typedef struct xmax_interaction_frame {
 /**
  * Returns the model's supported formats, pixel limits, and defaults.
  *
- * @param[in] model The model identifier; NULL selects x2.1.
+ * @param[in] model Use x2.2 or x2.2-flash. NULL selects x2.1. Both x2.1 and x2.1-flash are deprecated.
  * @param[in,out] info The destination structure, with struct_size initialized.
  *
  * @return XMAX_OK on success, or a negative error code on failure.
@@ -1960,6 +1976,14 @@ xmax_realtime_update_camera_format(
     xmax_realtime realtime,
     const xmax_video_format* format
 );
+
+/** Updates the camera aspect ratio while retaining frame rate and encoder settings.
+ * @param[in] realtime The realtime handle.
+ * @param[in] ratio A nonzero camera ratio supported by the model.
+ * @return XMAX_OK on success, or a negative error code on failure.
+ */
+XMAX_API xmax_result XMAX_CALL
+xmax_realtime_update_camera_ratio(xmax_realtime realtime, xmax_camera_ratio ratio);
 
 /**
  * Changes a ready camera's resolution while retaining its frame rate and encoding configuration.
@@ -3150,7 +3174,7 @@ enum {
  * @param[in] path A UTF-8 file path, or null when uploading bytes.
  * @param[in] data Borrowed encoded bytes, or null when uploading a file.
  * @param[in] length The byte count, or zero when uploading a file.
- * @param[in] options Upload settings. For images only the safety flag is used after checking struct_size.
+ * @param[in] options Sized settings. Only the image safety flag is used. Video types are detected from the input header.
  * @param[in] media_kind The expected media category, image or video.
  * @param[out] out Receives an owned upload result; cleared on failure.
  * @param[in] progress The optional byte progress callback.
@@ -3712,14 +3736,14 @@ typedef struct xmax_camera_stream_options {
     const char* device_id;
     /** Front/back preference, or unspecified for the system default. */
     int32_t camera_position;
-    /** Output dimensions after rotation; all zeros uses the model default. */
+    /** Output dimensions after rotation; all zeros uses camera_ratio or the model default. */
     xmax_video_format video_format;
-    /** Preferred unrotated capture dimensions; both zeros omit the preference. */
-    uint32_t capture_width;
-    /** Preferred unrotated capture height. */
-    uint32_t capture_height;
-    /** Preferred capture fps; zero inherits the target fps. Native capture chooses a supported rate. */
-    double capture_fps;
+    /** Model-specific output ratio. Leave video_format zero when selecting a ratio. */
+    xmax_camera_ratio camera_ratio;
+    /** Reserved for ABI compatibility. Must be zero. */
+    uint32_t reserved;
+    /** Reserved for ABI compatibility. Must be zero. */
+    uint64_t reserved2;
     /** Clockwise rotation: 0, 90, 180, or 270. */
     int32_t rotation;
     /** -1 selects automatic front/default-device mirroring; 0/1 is an explicit override. */
@@ -3736,7 +3760,7 @@ typedef struct xmax_camera_stream_options {
 
 /**
  * Starts camera capture without a cloud session. Bind the returned local track to a preview for
- * first-frame readiness. Capture preferences are independent of the model-sized output; pixels are
+ * first-frame readiness. Capture follows the output target before rotation. Pixels are
  * center-cropped, rotated, then mirrored in output orientation. Remote playback volume is retained.
  *
  * @param realtime The realtime controller.

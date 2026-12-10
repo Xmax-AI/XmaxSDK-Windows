@@ -35,7 +35,7 @@ class client : public detail::owner<xmax_client, xmax_client_destroy> {
      * Copies configuration and creates an SDK client without opening a cloud session.
      *
      * @param[in] key The API credential copied during creation; empty permits local preparation.
-     * @param[in] model The realtime model identifier (x2.1 or x2.1-flash).
+     * @param[in] model The realtime model identifier (x2.2 or x2.2-flash, with deprecated x2.1 and x2.1-flash still accepted).
      *
      * @see xmax_client_create
      */
@@ -157,11 +157,14 @@ class client : public detail::owner<xmax_client, xmax_client_destroy> {
     realtime create_realtime(
         const RealtimeConfiguration& config
     ) const {
-        const xmax_realtime_options options{
-            sizeof(options),
-            model_identifier(config.model),
-            config.is_adaptive_quality_enabled
-        };
+        return create_realtime(model_identifier(config.model), config.is_adaptive_quality_enabled);
+    }
+
+    /** Request a server model ID, using X2.1 capabilities locally for unrecognized IDs. */
+    realtime create_realtime(const std::string& model, bool is_adaptive_quality_enabled = true) const {
+        if (model.find('\0') != std::string::npos)
+            throw error(XMAX_INVALID_ARGUMENT, "Model ID cannot contain NUL");
+        const xmax_realtime_options options{sizeof(options), model.c_str(), is_adaptive_quality_enabled};
         xmax_realtime value = nullptr;
         check(xmax_realtime_create_with_options(
             get(),

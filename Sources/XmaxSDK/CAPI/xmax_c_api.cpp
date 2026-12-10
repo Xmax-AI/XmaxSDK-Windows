@@ -344,7 +344,7 @@ xmax_result XMAX_CALL xmax_realtime_create_with_config(
             sized(config);
             handle(out_realtime);
             const std::string model = config->model ? config->model : "x2.1";
-            RealtimeModelDefinition::parse(model);
+            require(!trim_utf8_whitespace(model).empty(), XMAX_INVALID_ARGUMENT, "Model ID must not be blank");
             *out_realtime = new xmax_realtime_impl(client->client.create_realtime(model));
         }
     );
@@ -378,7 +378,7 @@ xmax_result XMAX_CALL xmax_realtime_create_with_options(
                 "Adaptive quality must be 0 or 1"
             );
             const std::string model = options->model ? options->model : "x2.1";
-            RealtimeModelDefinition::parse(model);
+            require(!trim_utf8_whitespace(model).empty(), XMAX_INVALID_ARGUMENT, "Model ID must not be blank");
             *out_realtime = new xmax_realtime_impl(
                 client->client.create_realtime(
                     model,
@@ -494,6 +494,18 @@ xmax_result XMAX_CALL xmax_realtime_update_camera_format(
             realtime->session->update_camera_format(*format);
         }
     );
+}
+
+/** Updates camera dimensions using the active model's ratio mapping. */
+xmax_result XMAX_CALL xmax_realtime_update_camera_ratio(xmax_realtime realtime, xmax_camera_ratio ratio) {
+    return protect(__func__, [&] {
+        handle(realtime);
+        auto format = RealtimeModelDefinition::ratio_format(realtime->session->model_info(), ratio);
+        const auto current = realtime->session->camera_format();
+        require(current.width != 0, XMAX_INVALID_STATE, "No camera stream is active");
+        format.fps = current.fps;
+        realtime->session->update_camera_format(format);
+    });
 }
 
 /**
@@ -1160,23 +1172,20 @@ xmax_result XMAX_CALL xmax_realtime_create_local_camera_stream_with_options(
             XMAX_INVALID_ARGUMENT, "Microphone endpoint must match its selection kind");
         if (options->device_id)
             require(*options->device_id != '\0', XMAX_INVALID_ARGUMENT, "Camera device ID must not be empty");
+        require(!options->reserved && !options->reserved2, XMAX_INVALID_ARGUMENT, "Reserved camera fields must be zero");
         auto format = options->video_format;
-        if (!format.width && !format.height && !format.fps)
+        const bool empty = !format.width && !format.height && !format.fps;
+        if (options->camera_ratio != XMAX_CAMERA_RATIO_NONE) {
+            require(empty, XMAX_INVALID_ARGUMENT, "Specify either camera ratio or video format");
+            format = RealtimeModelDefinition::ratio_format(realtime->session->model_info(), options->camera_ratio);
+        } else if (empty) {
             format = realtime->session->model_info().default_camera_format;
+        }
         CameraStreamSettings settings;
         settings.position = static_cast<xmax_camera_position>(options->camera_position);
         settings.rotation = static_cast<unsigned>(options->rotation);
         settings.warmup_ms = options->warmup_ms;
         if (options->mirror != -1) settings.mirror = options->mirror != 0;
-        require(std::isfinite(options->capture_fps) && options->capture_fps >= 0 && options->capture_fps <= INT32_MAX,
-            XMAX_INVALID_ARGUMENT, "Invalid camera capture frame rate");
-        if (options->capture_width || options->capture_height) {
-            const auto fps = options->capture_fps == 0 ? format.fps :
-                static_cast<uint32_t>(std::max(1.0, std::round(options->capture_fps)));
-            settings.capture_format = xmax_video_format{options->capture_width, options->capture_height, fps};
-        } else {
-            require(options->capture_fps == 0, XMAX_INVALID_ARGUMENT, "Capture fps requires capture dimensions");
-        }
         std::optional<xmax_encoding_config> encoding;
         if (options->encoding.struct_size) { sized(&options->encoding); encoding = options->encoding; }
         realtime->session->create_local_camera_stream(options->device_id ? options->device_id : "", format,
@@ -2299,19 +2308,8 @@ xmax_result XMAX_CALL xmax_storage_upload_media(
         if (image) {
             file = storage->storage->upload_image(path, data, length, safety, compression, report, cancelled);
         } else {
-            const std::string name = options->file_name ? options->file_name :
-                path ? std::filesystem::u8path(path).filename().u8string() : "";
-            auto type = options->content_type ? std::string(options->content_type) : std::string{};
-            if (type.empty())
-                type = StorageService::content_type(name);
-            else
-                type = trim_utf8_whitespace(type);
-            std::transform(type.begin(), type.end(), type.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
-            require(!name.empty() && type.find_first_of("\r\n") == std::string::npos &&
-                        type.rfind("video/", 0) == 0,
-                    XMAX_INVALID_ARGUMENT, "Expected a video content type");
-            file = path ? storage->storage->upload_file(path, name, type, safety, report, cancelled, true)
-                        : storage->storage->upload_data(data, length, name, type, safety, report, cancelled, true);
+            require(!safety, XMAX_INVALID_ARGUMENT, "Image safety checks cannot be used for videos");
+            file = storage->storage->upload_video(path, data, length, report, cancelled);
         }
         *out = new xmax_uploaded_file_impl{std::move(file)};
     });

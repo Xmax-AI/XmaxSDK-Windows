@@ -402,9 +402,9 @@ internal unsafe struct xmax_camera_stream_options
     public byte* @device_id;
     public int @camera_position;
     public xmax_video_format @video_format;
-    public uint @capture_width;
-    public uint @capture_height;
-    public double @capture_fps;
+    public int @camera_ratio;
+    public uint @reserved;
+    public ulong @reserved2;
     public int @rotation;
     public int @mirror;
     public int @microphone;

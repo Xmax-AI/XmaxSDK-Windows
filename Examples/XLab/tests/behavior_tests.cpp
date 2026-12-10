@@ -103,10 +103,14 @@ class BehaviorTests : public QObject {
     void modelSelectionDoesNotStartCapture() {
         XLabController controller(true);
         QCOMPARE(controller.model(), QString("x2.1"));
-        QCOMPARE(controller.models().size(), 2);
+        QCOMPARE(controller.models().size(), 4);
+        controller.setModel("x2.2");
+        QCOMPARE(controller.modelDisplayName(), QString("X2.2"));
+        controller.setModel("x2.2-flash");
+        QCOMPARE(controller.modelDisplayName(), QString("X2.2-Flash"));
         controller.setModel("x2.1-flash");
         QCOMPARE(controller.model(), QString("x2.1-flash"));
-        QCOMPARE(controller.modelDisplayName(), QString("X2.1 Flash"));
+        QCOMPARE(controller.modelDisplayName(), QString("X2.1-Flash"));
         for (const auto& identifier : {"x2.1.1-preview-cn", "x2.1.1-preview-us", "unknown"}) {
             controller.setModel(identifier);
             QCOMPARE(controller.model(), QString("x2.1-flash"));

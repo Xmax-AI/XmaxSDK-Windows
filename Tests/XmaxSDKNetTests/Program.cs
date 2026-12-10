@@ -50,13 +50,13 @@ try
     // Opt-in hardware check; the normal regression suite never opens a physical capture device.
     if (Environment.GetEnvironmentVariable("XMAX_TEST_CAMERA_OPTIONS") == "1")
     {
-        await Test("real camera starts every model aspect without a capture override", async () =>
+        await Test("real camera starts every model aspect with automatic capture", async () =>
         {
             var devices = await MediaDevices.ListCameraDevicesAsync();
             var selected = devices.FirstOrDefault(item => item.Name.Contains("MacBook", StringComparison.OrdinalIgnoreCase))
                 ?? devices.FirstOrDefault(item => item.IsDefault) ?? devices.First();
             using var client = new XmaxClient();
-            await using var realtime = client.CreateRealtimeManager(new() { Model = RealtimeModel.X2_1 });
+            await using var realtime = client.CreateRealtimeManager(new() { Model = RealtimeModel.X2_2 });
             foreach (var expected in new[] { new RealtimeVideoFormat(1920, 1080), new(1080, 1920),
                 new(1408, 1408), new(1152, 1536), new(1536, 1152) })
             {
@@ -81,19 +81,19 @@ try
                 await realtime.CloseAsync();
             }
         });
-        await Test("real camera respects independent capture, rotation, mirror, and retained playback", async () =>
+        await Test("real camera respects model ratios, rotation, mirror, and retained playback", async () =>
         {
             var devices = await MediaDevices.ListCameraDevicesAsync();
             var selected = devices.FirstOrDefault(item => item.Name.Contains("MacBook", StringComparison.OrdinalIgnoreCase))
                 ?? devices.FirstOrDefault(item => item.IsDefault) ?? devices.First();
             using var client = new XmaxClient();
-            await using var realtime = client.CreateRealtimeManager(new() { Model = RealtimeModel.X2_1Flash });
+            await using var realtime = client.CreateRealtimeManager(new() { Model = RealtimeModel.X2_2Flash });
             await realtime.SetRemoteVolumeAsync(.55f);
             foreach (bool explicitMirror in new[] { true, false })
             {
                 var stream = await realtime.CreateLocalCameraStreamAsync(
-                    videoFormat: explicitMirror ? RealtimeCameraFormat.Resolution704x1280 : RealtimeCameraFormat.Resolution1280x704,
-                    captureFormat: (1280, 720, 30), camera: RealtimeCamera.Device(selected.Id),
+                    videoFormat: explicitMirror ? RealtimeCameraRatio.Ratio9x16 : RealtimeCameraRatio.Ratio16x9,
+                    camera: RealtimeCamera.Device(selected.Id),
                     rotation: explicitMirror ? CameraRotation.Clockwise90 : CameraRotation.None,
                     mirror: explicitMirror ? false : null, warmupMs: 100);
                 await stream.VideoTrack.NotifyPreviewAttachedAsync();
@@ -123,7 +123,7 @@ try
             }
             foreach (string action in new[] { "close", "stop", "dispose" })
             {
-                var pending = client.CreateRealtimeManager(new() { Model = RealtimeModel.X2_1Flash });
+                var pending = client.CreateRealtimeManager(new() { Model = RealtimeModel.X2_2Flash });
                 try
                 {
                     var creating = pending.CreateLocalCameraStreamAsync(camera: RealtimeCamera.Device(selected.Id));
@@ -169,6 +169,53 @@ try
         Check(effect.Head is null && effect.Strokes.Count == 0, "reset clears all effects");
         return Task.CompletedTask;
     });
+    await Test("X2.2 models preserve the corresponding X2.1 capabilities and deprecate only older IDs", () =>
+    {
+        Check((int)new RealtimeConfiguration().Model == 1, "existing default model");
+        foreach (var (legacy, current, id) in new[] {
+            ((RealtimeModel)1, RealtimeModel.X2_2, "x2.2"),
+            ((RealtimeModel)2, RealtimeModel.X2_2Flash, "x2.2-flash") })
+        {
+            var oldInfo = XmaxClient.GetModelInfo(legacy);
+            var info = XmaxClient.GetModelInfo(current);
+            Check(oldInfo.Identifier == id.Replace("x2.2", "x2.1") && info.Identifier == id, "server identifiers");
+            Check(info.SupportedVideoFormats.SequenceEqual(oldInfo.SupportedVideoFormats) &&
+                  info.DefaultCameraFormat == oldInfo.DefaultCameraFormat &&
+                  info.MinimumInputPixels == oldInfo.MinimumInputPixels &&
+                  info.MaximumInputPixels == oldInfo.MaximumInputPixels &&
+                  info.InputSizeAlignment == oldInfo.InputSizeAlignment, "model media capabilities");
+            var warning = typeof(RealtimeModel).GetField(legacy.ToString())!
+                .GetCustomAttributes(typeof(ObsoleteAttribute), false).Cast<ObsoleteAttribute>().Single();
+            Check(!warning.IsError && warning.Message!.Contains(current.ToString()), "migration warning");
+            Check(!typeof(RealtimeModel).GetField(current.ToString())!.IsDefined(typeof(ObsoleteAttribute), false),
+                "X2.2 models are current");
+        }
+        return Task.CompletedTask;
+    });
+    await Test("model properties and string IDs preserve the requested server model", async () =>
+    {
+        using var client = new XmaxClient();
+        foreach (var model in Enum.GetValues<RealtimeModel>())
+        {
+            var info = XmaxClient.GetModelInfo(model);
+            Check(model.Id == info.Identifier && model.DisplayName == info.DisplayName &&
+                model.DefaultFrameRate == 30 && model.DefaultCameraFormat == info.DefaultCameraFormat &&
+                model.SupportedVideoFormats.SequenceEqual(info.SupportedVideoFormats) &&
+                model.MinimumInputPixels == info.MinimumInputPixels && model.MaximumInputPixels == info.MaximumInputPixels &&
+                model.InputSizeAlignment == info.InputSizeAlignment, "model exposes matching capabilities");
+            var config = new RealtimeConfiguration(model.Id, false);
+            Check(config == new RealtimeConfiguration(model, false) && config.RequestedModelId == model.Id && !config.IsAdaptiveQualityEnabled,
+                "known string ID matches its model");
+            await using var known = client.CreateRealtimeManager(config);
+        }
+        var custom = new RealtimeConfiguration("preview-custom");
+        Check(custom.Model.Id == "x2.1" && (custom with { IsAdaptiveQualityEnabled = false }).RequestedModelId == "preview-custom",
+            "custom IDs use local fallback and survive policy changes");
+        Check((custom with { Model = RealtimeModel.X2_2Flash }).RequestedModelId == "x2.2-flash", "explicit override replaces custom ID");
+        await using var manager = client.CreateRealtimeManager(custom);
+        foreach (var invalid in new[] { "", "  ", "x2.2\0extra" })
+            await ThrowsAsync<ArgumentException>(() => { _ = new RealtimeConfiguration(invalid); return Task.CompletedTask; });
+    });
     await Test("model capabilities, client ownership and ABI flags", async () =>
     {
         Check(XmaxRuntime.Version.Length > 0, "version");
@@ -185,8 +232,9 @@ try
             "retired types must not remain in the public assembly surface");
         var model = XmaxClient.GetModelInfo();
         Check(model.Identifier == "x2.1", "default model");
+        Check(new RealtimeConfiguration().IsAdaptiveQualityEnabled, "adaptive quality defaults to enabled");
         Check(model.DisplayName == "X2.1" && model.DefaultCameraFormat == new RealtimeVideoFormat(1920, 1080), "X2.1 defaults to 1920×1080 capture");
-        Check(model.SupportedFormats.SequenceEqual(new[] { new RealtimeVideoFormat(1920,1080), new RealtimeVideoFormat(1080,1920),
+        Check(model.SupportedVideoFormats.SequenceEqual(new[] { new RealtimeVideoFormat(1920,1080), new RealtimeVideoFormat(1080,1920),
             new RealtimeVideoFormat(1408,1408), new RealtimeVideoFormat(1152,1536), new RealtimeVideoFormat(1536,1152) }), "five standard formats");
         await ThrowsAsync<ArgumentOutOfRangeException>(() =>
         {
@@ -195,7 +243,7 @@ try
         });
         using (var owner = new XmaxClient())
         {
-            await using var selected = owner.CreateRealtimeManager(new() { Model = RealtimeModel.X2_1 });
+            await using var selected = owner.CreateRealtimeManager(new() { Model = RealtimeModel.X2_2 });
             await selected.CreateExternalVideoStreamAsync(new ExternalTestSource());
         }
         var client = new XmaxClient();
@@ -220,9 +268,8 @@ try
             () => realtime.CreateLocalCameraStreamAsync(rotation: (CameraRotation)45),
             () => realtime.CreateLocalCameraStreamAsync(warmupMs: -1),
             () => realtime.CreateLocalCameraStreamAsync(warmupMs: double.NaN),
-            () => realtime.CreateLocalCameraStreamAsync(captureFormat: (1920, 0, null)),
-            () => realtime.CreateLocalCameraStreamAsync(captureFormat: (1920, 1080, 0)),
-            () => realtime.CreateLocalCameraStreamAsync(captureFormat: (1920, 1080, double.PositiveInfinity))
+            () => realtime.CreateLocalCameraStreamAsync((RealtimeCameraRatio)0),
+            () => realtime.CreateLocalCameraStreamAsync((RealtimeCameraRatio)6)
         ];
         foreach (var create in invalid) await ThrowsAsync<ArgumentOutOfRangeException>(async () => { await create(); });
         Check(typeof(XmaxClient).Assembly.GetExportedTypes().All(type => type.Name is not
@@ -231,7 +278,7 @@ try
             RealtimeCamera.Position(CameraPosition.Unspecified); return Task.CompletedTask;
         });
         await ThrowsAsync<XmaxException>(() => realtime.CreateLocalCameraStreamAsync(
-            videoFormat: new RealtimeVideoFormat(1280, 720), captureFormat: (1920, 1080, 29.97),
+            videoFormat: new RealtimeVideoFormat(1280, 720),
             camera: RealtimeCamera.Position(CameraPosition.Front), mirror: null, warmupMs: 200));
         Check((await realtime.GetStateAsync()).ConnectionState == RealtimeConnectionState.Ready && source.Sink!.IsRequestingFrames,
             "camera creation cannot replace active external media");
@@ -239,31 +286,35 @@ try
         foreach (var type in new[] { typeof(IXmaxRealtimeManaging), realtime.GetType() })
         {
             var methods = type.GetMethods().Where(method => method.Name == "CreateLocalCameraStreamAsync").ToArray();
-            Check(methods.Length == 2 && methods.All(method => method.GetParameters().Length == 7 &&
+            Check(methods.Length == 2 &&
+                methods.Any(m => m.GetParameters()[0].ParameterType == typeof(RealtimeCameraRatio) && !m.GetParameters()[0].IsOptional) &&
+                methods.Any(m => m.GetParameters()[0].ParameterType == typeof(RealtimeVideoFormat) && m.GetParameters()[0].IsOptional) &&
+                methods.All(method => method.GetParameters().Length == 6 &&
                 method.GetParameters().Select(parameter => parameter.Name).SequenceEqual(new[] {
-                    "videoFormat", "captureFormat", "camera", "microphone", "rotation", "mirror", "warmupMs" })),
-                "camera creation exposes only the custom-format and preset seven-parameter methods without a cancellation token");
+                    "videoFormat", "camera", "microphone", "rotation", "mirror", "warmupMs" })),
+                "camera creation exposes only the custom-format and ratio six-parameter methods without a cancellation token");
         }
-        await using var flash = client.CreateRealtimeManager(new() { Model = RealtimeModel.X2_1Flash });
-        await ThrowsAsync<ArgumentException>(() => flash.CreateLocalCameraStreamAsync(
-            videoFormat: RealtimeCameraFormat.Resolution1920x1080));
+        await using var flash = client.CreateRealtimeManager(new() { Model = RealtimeModel.X2_2Flash });
+        await ThrowsAsync<ArgumentOutOfRangeException>(() => flash.CreateLocalCameraStreamAsync(
+            videoFormat: (RealtimeCameraRatio)99));
     });
     await Test("Flash model uses its own camera and generation formats", async () =>
     {
-        var model = XmaxClient.GetModelInfo(RealtimeModel.X2_1Flash);
-        Check(model.Identifier == "x2.1-flash" && model.DisplayName == "X2.1 Flash", "Flash model identity");
+        var model = XmaxClient.GetModelInfo(RealtimeModel.X2_2Flash);
+        Check(model.Identifier == "x2.2-flash" && model.DisplayName == "X2.2-Flash", "Flash model identity");
         Check(model.DefaultCameraFormat == new RealtimeVideoFormat(1280, 704, 30), "Flash defaults to 1280×704 at 30 fps");
-        Check(model.SupportedFormats.SequenceEqual(new[] { new RealtimeVideoFormat(704, 1280), new RealtimeVideoFormat(1280, 704),
+        Check(model.SupportedVideoFormats.SequenceEqual(new[] { new RealtimeVideoFormat(704, 1280), new RealtimeVideoFormat(1280, 704),
             new RealtimeVideoFormat(960, 960), new RealtimeVideoFormat(1024, 768), new RealtimeVideoFormat(768, 1024) }), "five Flash formats");
         Check(model.MinimumInputPixels == 200000 && model.MaximumInputPixels == 960 * 960, "Flash pixel limits");
 
         using var client = new XmaxClient();
-        var media = client.CreateMediaService(RealtimeModel.X2_1Flash);
+        var media = client.CreateMediaService(RealtimeModel.X2_2Flash);
         Check(media.ResolveMediaSize(new(640, 352), RealtimeMediaSource.Image) == new MediaSize(640, 352),
             "Flash preserves external input above its 200,000-pixel minimum");
         Check(media.ResolveGenerationSize(new(1920, 1080)) == new MediaSize(1280, 704), "Flash landscape canvas");
-        await using var manager = client.CreateRealtimeManager(new() { Model = RealtimeModel.X2_1Flash });
-        await ThrowsAsync<ArgumentException>(() => manager.CreateLocalCameraStreamAsync(RealtimeCameraFormat.Resolution1920x1080));
+        await using var manager = client.CreateRealtimeManager(new() { Model = RealtimeModel.X2_2Flash });
+        Check(await manager.GetCurrentCameraFormatAsync() is null, "no camera format before creation");
+        await ThrowsAsync<ArgumentOutOfRangeException>(() => manager.UpdateCameraFormatAsync((RealtimeCameraRatio)99));
         var stream = await manager.CreateExternalVideoStreamAsync(new ExternalTestSource(format: new(1920, 1080)));
         Check(stream.VideoTrack.VideoFormat is { } format && format.Width * format.Height <= model.MaximumInputPixels,
             "Flash external stream respects the pixel limit");
@@ -476,7 +527,12 @@ try
         }
         await ThrowsAsync<XmaxException>(() => storage.UploadImageAsync(new byte[] { 1 }));
         await ThrowsAsync<XmaxException>(() => storage.UploadImageAsync(new byte[] { 1 }, compression: false));
-        await ThrowsAsync<XmaxException>(() => storage.UploadVideoAsync(new byte[] { 1 }, "wrong.png"));
+        var videos = typeof(IXmaxStorageManaging).GetMethods().Where(m => m.Name == "UploadVideoAsync").ToArray();
+        Check(videos.Length == 2 && videos.All(m => m.GetParameters() is
+            [{ Name: "data" or "path", IsOptional: false }, { Name: "progress", IsOptional: true },
+             { Name: "cancellationToken", IsOptional: true }]), "video uploads infer metadata");
+        await ThrowsAsync<XmaxException>(() => storage.UploadVideoAsync(new byte[] { 1 }));
+        await ThrowsAsync<OperationCanceledException>(() => storage.UploadVideoAsync("test.mp4", null, new(true)));
         Check((await realtime.GetStateAsync()).ConnectionState == RealtimeConnectionState.Ready, "stale generation does not disturb the current input");
     });
     await Test("typed state carries failure details to the chosen callback context", async () =>

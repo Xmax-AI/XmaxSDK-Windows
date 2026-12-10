@@ -46,7 +46,13 @@ bool XLabController::reduceMotion() const {
 }
 
 namespace {
-constexpr xmax::RealtimeModel realtime_models[]{xmax::RealtimeModel::x2_1, xmax::RealtimeModel::x2_1_flash};
+QT_WARNING_PUSH
+QT_WARNING_DISABLE_DEPRECATED
+constexpr xmax::RealtimeModel realtime_models[]{
+    xmax::RealtimeModel::x2_1, xmax::RealtimeModel::x2_1_flash,
+    xmax::RealtimeModel::x2_2, xmax::RealtimeModel::x2_2_flash
+};
+QT_WARNING_POP
 
 QString sdkError(xmax_result result) {
     return result < 0 ? QString::fromUtf8(xmax_last_error()) : QString();

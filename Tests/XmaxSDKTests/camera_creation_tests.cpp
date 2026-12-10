@@ -53,7 +53,7 @@ struct Camera : CameraCapture {
 };
 
 static void orientation_retry_matches_web() {
-    for (bool portrait : {true, false}) for (bool manual : {true, false}) for (bool corrected : {true, false}) {
+    for (bool portrait : {true, false}) for (bool corrected : {true, false}) {
         const uint32_t width = portrait ? 2 : 4, height = portrait ? 4 : 2;
         auto state = std::make_shared<CaptureState>();
         state->source_for_attempt = [=](int attempt) {
@@ -61,22 +61,20 @@ static void orientation_retry_matches_web() {
         };
         CameraController camera([state] { return std::make_unique<Camera>(state); });
         CameraProcessingOptions options;
-        if (manual) options.capture_format = xmax_video_format{width * 2, height * 2, 24};
         Frame result;
         camera.start("front", {width, height, 30},
             {[&](Frame frame) { result = std::move(frame); }, [](Error error) { throw error; }},
             [] { return false; }, true, options);
         CHECK(state->starts == 2 && state->requests.size() == 2);
         const auto first = state->requests[0], retry = state->requests[1];
-        CHECK(first.width == width * (manual ? 2 : 1) && first.height == height * (manual ? 2 : 1));
+        CHECK(first.width == width && first.height == height);
         CHECK(retry.width == first.height && retry.height == first.width && retry.fps == first.fps);
         CHECK(result.width == width && result.height == height);
     }
-    for (unsigned rotation : {0u, 90u}) {
+    for (unsigned rotation : {90u, 270u}) {
         auto state = std::make_shared<CaptureState>(); state->source = pixels(4, 2);
         CameraController camera([state] { return std::make_unique<Camera>(state); });
         CameraProcessingOptions options; options.rotation = rotation;
-        options.capture_format = xmax_video_format{4, 2, 30};
         Frame result;
         camera.start("front", {2, 4, 30},
             {[&](Frame frame) { result = std::move(frame); }, [](Error error) { throw error; }},
@@ -116,14 +114,14 @@ static void rotated_capture_geometry() {
     }
     auto state = std::make_shared<CaptureState>(); state->source = pixels();
     CameraController camera([state] { return std::make_unique<Camera>(state); });
-    CameraProcessingOptions options; options.capture_format = xmax_video_format{3840, 2160, 24}; options.rotation = 90;
+    CameraProcessingOptions options; options.rotation = 90;
     Frame result;
     camera.start("front", {2, 4, 30}, {[&](Frame frame) { result = std::move(frame); }, [](Error error) { throw error; }},
         [] { return false; }, true, options);
-    CHECK(state->requested.width == 3840 && state->requested.height == 2160 && state->requested.fps == 24);
+    CHECK(state->requested.width == 4 && state->requested.height == 2 && state->requested.fps == 30);
     CHECK(result.width == 2 && result.height == 4 && result.planes[0][0] == 5);
     camera.stop();
-    options.rotation = 0; options.capture_format = xmax_video_format{4, 2, 120}; options.limit_output_rate = true;
+    options.rotation = 0; options.limit_output_rate = true;
     int delivered = 0;
     camera.start("front", {4, 2, 30}, {[&](Frame) { ++delivered; }, [](Error error) { throw error; }},
         [] { return false; }, true, options);
@@ -173,6 +171,46 @@ struct Fixture {
     }
 };
 
+static void model_camera_ratios() {
+    struct Target { xmax_camera_ratio ratio; xmax_video_format standard, flash; };
+    const Target targets[]{
+        {XMAX_CAMERA_RATIO_16_9, {1920, 1080, 30}, {1280, 704, 30}},
+        {XMAX_CAMERA_RATIO_9_16, {1080, 1920, 30}, {704, 1280, 30}},
+        {XMAX_CAMERA_RATIO_1_1, {1408, 1408, 30}, {960, 960, 30}},
+        {XMAX_CAMERA_RATIO_3_4, {1152, 1536, 30}, {768, 1024, 30}},
+        {XMAX_CAMERA_RATIO_4_3, {1536, 1152, 30}, {1024, 768, 30}}
+    };
+    for (auto model : {"x2.1", "x2.2", "x2.1-flash", "x2.2-flash"}) {
+        Fixture f(model);
+        auto options = f.options();
+        options.video_format = {};
+        options.encoding = {sizeof(xmax_encoding_config), 500, 3500, XMAX_ENCODER_MAINTAIN_QUALITY};
+        const bool flash = std::string_view(model).find("-flash") != std::string_view::npos;
+        for (const auto& target : targets) {
+            const auto expected = flash ? target.flash : target.standard;
+            if (target.ratio == XMAX_CAMERA_RATIO_16_9) {
+                options.camera_ratio = target.ratio;
+                CHECK(xmax_realtime_create_local_camera_stream_with_options(f.handle.get(), &options) == XMAX_OK);
+                f.handle->session->complete_camera_preview(f.handle->session->local_stream_revision());
+            } else {
+                CHECK(xmax_realtime_update_camera_ratio(f.handle.get(), target.ratio) == XMAX_OK);
+            }
+            const auto actual = f.handle->session->camera_format();
+            CHECK(actual.width == expected.width && actual.height == expected.height && actual.fps == expected.fps);
+        }
+        auto square = flash ? targets[2].flash : targets[2].standard;
+        square.fps = 24;
+        f.handle->session->update_camera_format(square);
+        CHECK(xmax_realtime_update_camera_ratio(f.handle.get(), XMAX_CAMERA_RATIO_16_9) == XMAX_OK);
+        CHECK(f.handle->session->camera_format().fps == 24);
+        xmax_encoding_config encoding{};
+        encoding.struct_size = sizeof(encoding);
+        CHECK(xmax_realtime_get_encoding(f.handle.get(), &encoding) == XMAX_OK);
+        CHECK(encoding.minimum_bitrate_kbps == 500 && encoding.maximum_bitrate_kbps == 3500 &&
+            encoding.preference == XMAX_ENCODER_MAINTAIN_QUALITY);
+    }
+}
+
 static void flash_camera_defaults_to_landscape() {
     Fixture f("x2.1-flash");
     xmax_camera_stream_options options{};
@@ -186,11 +224,10 @@ static void creation_defaults_and_retained_settings() {
     Fixture f;
     f.handle->session->volume(.75f);
     auto options = f.options();
-    options.capture_width = 3840; options.capture_height = 2160;
     const auto created = xmax_realtime_create_local_camera_stream_with_options(f.handle.get(), &options);
     if (created != XMAX_OK) std::cerr << "Creation result " << created << ": " << xmax_last_error() << '\n';
     CHECK(created == XMAX_OK);
-    CHECK(f.camera->selected == "front" && f.camera->requested.width == 3840 && f.camera->requested.height == 2160);
+    CHECK(f.camera->selected == "front" && f.camera->requested.width == 1920 && f.camera->requested.height == 1080);
     CHECK(f.camera->requested.fps == 30 && f.handle->session->format().width == 1920);
     CHECK(f.handle->session->volume() == .75f && !f.handle->session->microphone_enabled());
     CHECK(f.http->calls.empty() && f.rtc->joins == 0);
@@ -202,9 +239,9 @@ static void creation_defaults_and_retained_settings() {
     CHECK(f.camera->starts == 1 && f.handle->session->state_snapshot().state == XMAX_READY);
     f.handle->session->switch_camera("rear");
     CHECK(!f.handle->session->video_mirror().local_preview);
-    CHECK(f.camera->requested.width == 3840 && f.camera->requested.height == 2160);
+    CHECK(f.camera->requested.width == 1920 && f.camera->requested.height == 1080);
     f.handle->session->update_camera_format({1536, 1152, 30});
-    CHECK(f.camera->requested.width == 3840 && f.handle->session->format().width == 1536);
+    CHECK(f.camera->requested.width == 1536 && f.handle->session->format().width == 1536);
     CHECK(f.handle->session->volume() == .75f);
 }
 
@@ -233,9 +270,9 @@ static void selection_and_validation() {
     invalid([](auto& o) { o.mirror = 2; });
     invalid([](auto& o) { o.warmup_ms = -1; });
     invalid([](auto& o) { o.warmup_ms = std::numeric_limits<double>::quiet_NaN(); });
-    invalid([](auto& o) { o.capture_width = 1920; });
-    invalid([](auto& o) { o.capture_fps = -1; });
-    invalid([](auto& o) { o.capture_fps = 30; });
+    invalid([](auto& o) { o.camera_ratio = XMAX_CAMERA_RATIO_16_9; });
+    invalid([](auto& o) { o.video_format = {}; o.camera_ratio = static_cast<xmax_camera_ratio>(6); });
+    invalid([](auto& o) { o.reserved = 1; });
     invalid([](auto& o) { o.device_id = ""; });
 }
 
@@ -271,7 +308,7 @@ static void warmup_before_publication_and_cancellation() {
 int main() {
     try {
         orientation_retry_matches_web(); rotated_capture_geometry(); camera_rate_limit_preserves_nominal_rate_with_jitter();
-        flash_camera_defaults_to_landscape(); creation_defaults_and_retained_settings(); selection_and_validation();
+        model_camera_ratios(); flash_camera_defaults_to_landscape(); creation_defaults_and_retained_settings(); selection_and_validation();
         warmup_before_publication_and_cancellation();
         std::cout << "Camera creation alignment tests passed\n";
         return 0;

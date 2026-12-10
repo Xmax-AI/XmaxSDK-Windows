@@ -264,9 +264,9 @@ int main(void) {
     printf("offsetof xmax_camera_stream_options device_id %zu\n", offsetof(xmax_camera_stream_options, device_id));
     printf("offsetof xmax_camera_stream_options camera_position %zu\n", offsetof(xmax_camera_stream_options, camera_position));
     printf("offsetof xmax_camera_stream_options video_format %zu\n", offsetof(xmax_camera_stream_options, video_format));
-    printf("offsetof xmax_camera_stream_options capture_width %zu\n", offsetof(xmax_camera_stream_options, capture_width));
-    printf("offsetof xmax_camera_stream_options capture_height %zu\n", offsetof(xmax_camera_stream_options, capture_height));
-    printf("offsetof xmax_camera_stream_options capture_fps %zu\n", offsetof(xmax_camera_stream_options, capture_fps));
+    printf("offsetof xmax_camera_stream_options camera_ratio %zu\n", offsetof(xmax_camera_stream_options, camera_ratio));
+    printf("offsetof xmax_camera_stream_options reserved %zu\n", offsetof(xmax_camera_stream_options, reserved));
+    printf("offsetof xmax_camera_stream_options reserved2 %zu\n", offsetof(xmax_camera_stream_options, reserved2));
     printf("offsetof xmax_camera_stream_options rotation %zu\n", offsetof(xmax_camera_stream_options, rotation));
     printf("offsetof xmax_camera_stream_options mirror %zu\n", offsetof(xmax_camera_stream_options, mirror));
     printf("offsetof xmax_camera_stream_options microphone %zu\n", offsetof(xmax_camera_stream_options, microphone));

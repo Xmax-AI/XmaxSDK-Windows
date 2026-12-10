@@ -23,21 +23,22 @@ class RealtimeModelDefinition {
 
     struct CameraPreset {
         xmax_camera_preset preset;
+        xmax_camera_ratio ratio;
         uint32_t width;
         uint32_t height;
     };
 
     inline static constexpr CameraPreset camera_presets[]{
-        {XMAX_CAMERA_PRESET_1920_1080, 1920, 1080},
-        {XMAX_CAMERA_PRESET_1080_1920, 1080, 1920},
-        {XMAX_CAMERA_PRESET_1408_1408, 1408, 1408},
-        {XMAX_CAMERA_PRESET_1152_1536, 1152, 1536},
-        {XMAX_CAMERA_PRESET_1536_1152, 1536, 1152},
-        {XMAX_CAMERA_PRESET_704_1280, 704, 1280},
-        {XMAX_CAMERA_PRESET_1280_704, 1280, 704},
-        {XMAX_CAMERA_PRESET_960_960, 960, 960},
-        {XMAX_CAMERA_PRESET_1024_768, 1024, 768},
-        {XMAX_CAMERA_PRESET_768_1024, 768, 1024}
+        {XMAX_CAMERA_PRESET_1920_1080, XMAX_CAMERA_RATIO_16_9, 1920, 1080},
+        {XMAX_CAMERA_PRESET_1080_1920, XMAX_CAMERA_RATIO_9_16, 1080, 1920},
+        {XMAX_CAMERA_PRESET_1408_1408, XMAX_CAMERA_RATIO_1_1, 1408, 1408},
+        {XMAX_CAMERA_PRESET_1152_1536, XMAX_CAMERA_RATIO_3_4, 1152, 1536},
+        {XMAX_CAMERA_PRESET_1536_1152, XMAX_CAMERA_RATIO_4_3, 1536, 1152},
+        {XMAX_CAMERA_PRESET_704_1280, XMAX_CAMERA_RATIO_9_16, 704, 1280},
+        {XMAX_CAMERA_PRESET_1280_704, XMAX_CAMERA_RATIO_16_9, 1280, 704},
+        {XMAX_CAMERA_PRESET_960_960, XMAX_CAMERA_RATIO_1_1, 960, 960},
+        {XMAX_CAMERA_PRESET_1024_768, XMAX_CAMERA_RATIO_4_3, 1024, 768},
+        {XMAX_CAMERA_PRESET_768_1024, XMAX_CAMERA_RATIO_3_4, 768, 1024}
     };
 
   public:
@@ -45,7 +46,7 @@ class RealtimeModelDefinition {
     /**
      * The default model's encoding targets and generation canvases.
      */
-    inline static constexpr auto default_capabilities = model_capabilities(RealtimeModel::x2_1);
+    inline static constexpr auto default_capabilities = model_capabilities(RealtimeModel{});
 
     /**
      * The default model's encoding targets, read from its public description.
@@ -66,10 +67,9 @@ class RealtimeModelDefinition {
     static RealtimeModel parse(
         std::string_view identifier
     ) {
-        if (identifier == model_identifier(RealtimeModel::x2_1))
-            return RealtimeModel::x2_1;
-        if (identifier == model_identifier(RealtimeModel::x2_1_flash))
-            return RealtimeModel::x2_1_flash;
+        for (size_t i = 0; i < std::size(realtime_models); ++i)
+            if (identifier == realtime_models[i].identifier)
+                return static_cast<RealtimeModel>(i);
         throw Error(
             XMAX_INVALID_ARGUMENT,
             "Unsupported realtime model"
@@ -93,6 +93,19 @@ class RealtimeModelDefinition {
             "Unsupported realtime model"
         );
         return capabilities;
+    }
+
+    /** Resolve nominal ratios against supported dimensions, including aligned Flash formats. */
+    static xmax_video_format ratio_format(const xmax_model_info& model, xmax_camera_ratio ratio) {
+        for (const auto& candidate : camera_presets) {
+            if (candidate.ratio != ratio) continue;
+            for (uint32_t i = 0; i < model.format_count; ++i) {
+                const auto& format = model.supported_formats[i];
+                if (format.width == candidate.width && format.height == candidate.height)
+                    return format;
+            }
+        }
+        throw Error(XMAX_INVALID_ARGUMENT, "Unsupported camera ratio");
     }
 
     /**

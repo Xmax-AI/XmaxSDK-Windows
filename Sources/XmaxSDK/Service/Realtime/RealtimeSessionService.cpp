@@ -117,7 +117,8 @@ const RealtimeSession& RealtimeSessionService::create(
         "A server session is already allocated"
     );
 
-    const json body{{"model", api_->config().model}};
+    const auto& config = api_->config();
+    const json body{{"model", config.requested_model_id.empty() ? config.model : config.requested_model_id}};
     const auto payload = api_->request(
         "POST",
         "/session",

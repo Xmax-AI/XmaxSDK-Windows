@@ -30,16 +30,16 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
     Task<IReadOnlyList<CameraDevice>> ListCameraDevicesAsync(CancellationToken cancellationToken = default);
     /// <summary>Lists recording endpoints without starting capture or requesting permission.</summary>
     Task<IReadOnlyList<MicrophoneDevice>> ListMicrophoneDevicesAsync(CancellationToken cancellationToken = default);
-    /// <summary>Creates a camera stream using optional output, input, device, transform, and warmup parameters.</summary>
+    /// <summary>Creates a camera stream using optional output, device, transform, and warmup parameters.</summary>
     /// <remarks>Omission of camera prefers front-facing; microphone defaults to disabled, mirror is automatic,
     /// rotation and warmup default to zero. Creation retains playback volume. Bind the video track for readiness.</remarks>
     Task<RealtimeMediaStream> CreateLocalCameraStreamAsync(
-        RealtimeVideoFormat videoFormat = default, (uint width, uint height, double? fps)? captureFormat = null,
+        RealtimeVideoFormat videoFormat = default,
         RealtimeCamera? camera = null, RealtimeMicrophone? microphone = null, CameraRotation rotation = CameraRotation.None,
         bool? mirror = null, double warmupMs = 0);
-    /// <summary>Creates camera media using a model-supported preset and optional capture parameters.</summary>
+    /// <summary>Creates camera media using the model-specific dimensions for an aspect ratio.</summary>
     Task<RealtimeMediaStream> CreateLocalCameraStreamAsync(
-        RealtimeCameraFormat videoFormat, (uint width, uint height, double? fps)? captureFormat = null,
+        RealtimeCameraRatio videoFormat,
         RealtimeCamera? camera = null, RealtimeMicrophone? microphone = null, CameraRotation rotation = CameraRotation.None,
         bool? mirror = null, double warmupMs = 0);
     /// <summary>Stops local camera capture after disconnection.</summary>
@@ -56,8 +56,8 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
     Task<RealtimeMediaStream> SwitchCameraAsync(string deviceId);
     /// <summary>Reads the active camera format, or null when no camera is active.</summary>
     Task<RealtimeVideoFormat?> GetCurrentCameraVideoFormatAsync();
-    /// <summary>Reads the resolution preset of the active camera.</summary>
-    Task<RealtimeCameraFormat?> GetCurrentCameraFormatAsync();
+    /// <summary>Reads the resolved camera format, or null when no camera is active.</summary>
+    Task<RealtimeVideoFormat?> GetCurrentCameraFormatAsync();
     /// <summary>
     /// Changes a ready, disconnected camera encoding target while retaining the device and preview binding.
     /// </summary>
@@ -68,7 +68,7 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
     /// </remarks>
     Task UpdateCameraFormatAsync(RealtimeVideoFormat format);
     /// <summary>Changes camera dimensions while preserving the current frame rate and encoding options.</summary>
-    Task UpdateCameraFormatAsync(RealtimeCameraFormat preset);
+    Task UpdateCameraFormatAsync(RealtimeCameraRatio videoFormat);
 
     /// <summary>Binds an application-owned source without taking ownership of its capture devices.</summary>
     Task<RealtimeMediaStream> CreateExternalVideoStreamAsync(

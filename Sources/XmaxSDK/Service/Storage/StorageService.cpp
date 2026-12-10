@@ -28,7 +28,88 @@
 namespace xmax::detail {
 namespace {
 
-constexpr size_t image_header_size = 4096;
+constexpr size_t media_header_size = 4096;
+
+// Read a bounded EBML variable-length integer. Element IDs retain the leading marker.
+bool read_ebml(std::string_view& bytes, uint64_t& value, bool id) {
+    if (bytes.empty()) return false;
+    const auto first = static_cast<unsigned char>(bytes.front());
+    unsigned marker = 0x80, length = 1;
+    while (marker && !(first & marker)) { marker >>= 1; ++length; }
+    if (!marker || length > bytes.size() || (id && length > 4)) return false;
+    value = id ? first : first & (marker - 1);
+    for (unsigned i = 1; i < length; ++i)
+        value = (value << 8) | static_cast<unsigned char>(bytes[i]);
+    bytes.remove_prefix(length);
+    return true;
+}
+
+std::string ebml_video_type(std::string_view bytes) {
+    uint64_t size, id;
+    if (!read_ebml(bytes, size, false)) return {};
+    bytes = bytes.substr(0, size);
+    while (read_ebml(bytes, id, true) && read_ebml(bytes, size, false) && size <= bytes.size()) {
+        if (id == 0x4282) {
+            const auto type = bytes.substr(0, size);
+            if (type == "webm") return "video/webm";
+            if (type == "matroska") return "video/x-matroska";
+            return {};
+        }
+        bytes.remove_prefix(size);
+    }
+    return {};
+}
+
+std::string iso_video_type(std::string_view bytes) {
+    while (bytes.size() >= 8) {
+        size_t size = 0;
+        for (size_t i = 0; i < 4; ++i) size = (size << 8) | static_cast<unsigned char>(bytes[i]);
+        if (size < 8) break;
+        const auto box = bytes.substr(4, 4);
+        if (box == "moov" && size >= 16 && bytes.size() >= 16) return "video/quicktime";
+        if (box == "wide" && size == 8 && bytes.size() >= 16 && bytes.substr(12, 4) == "mdat")
+            return "video/quicktime";
+        if (box == "ftyp") {
+            if (size < 16 || size % 4 || bytes.size() < 16) return {};
+            std::string type;
+            for (size_t i = 8; i + 4 <= std::min(size, bytes.size()); i += 4) {
+                if (i == 12) continue; // Minor version.
+                const auto brand = bytes.substr(i, 4);
+                if (brand == "avif" || brand == "avis" || brand == "heic" || brand == "heix" ||
+                    brand == "hevc" || brand == "hevx" || brand == "mif1" || brand == "msf1") return {};
+                if (i == 8 && (brand == "M4A " || brand == "M4B " || brand == "M4P ")) return {};
+                if (!type.empty()) continue;
+                if (brand == "qt  ") type = "video/quicktime";
+                else if (brand == "M4V " || brand == "M4VH" || brand == "M4VP") type = "video/x-m4v";
+                else if (brand.substr(0, 3) == "3g2") type = "video/3gpp2";
+                else if (brand.substr(0, 2) == "3g" && std::string_view("prseg").find(brand[2]) != std::string_view::npos)
+                    type = "video/3gpp";
+                else if (brand == "isom" || (brand.substr(0, 3) == "iso" && brand[3] >= '2' && brand[3] <= '9') ||
+                         brand == "mp41" || brand == "mp42" || brand == "avc1" || brand == "hvc1" || brand == "hev1" ||
+                         brand == "dash" || brand == "msnv" || brand == "MSNV" || brand == "cmfc" || brand == "cmfs")
+                    type = "video/mp4";
+            }
+            return type;
+        }
+        if ((box != "free" && box != "skip") || size > bytes.size()) break;
+        bytes.remove_prefix(size);
+    }
+    return {};
+}
+
+std::string video_content_type(std::string_view header) {
+    const auto transport = [&](size_t stride, size_t offset) {
+        for (size_t i = 0; i < 3; ++i, offset += stride)
+            if (offset + 3 >= header.size() || header[offset] != 'G' || !(header[offset + 3] & 0x30)) return false;
+        return true;
+    };
+    if (header.size() >= 12 && header.substr(0, 4) == "RIFF" && header.substr(8, 4) == "AVI ")
+        return "video/x-msvideo";
+    if (transport(188, 0) || transport(192, 4) || transport(204, 0)) return "video/mp2t";
+    auto type = header.substr(0, 4) == "\x1a\x45\xdf\xa3" ? ebml_video_type(header.substr(4)) : iso_video_type(header);
+    require(!type.empty(), XMAX_MEDIA_ERROR, "Unrecognized video container");
+    return type;
+}
 
 // Inspect the same bounded prefix for streamed files and memory uploads. No decoder is
 // required for pass-through uploads, including formats with optional system codecs.
@@ -335,6 +416,18 @@ StoredFile StorageService::upload(
     return upload_source(std::move(request), std::move(type), safety, cancel, progress);
 }
 
+StoredFile StorageService::upload_video(
+    const char* path, const uint8_t* data, size_t length, const Cancel& cancel, const TransferProgress& progress
+) {
+    require(!cancel(), XMAX_CANCELLED, "Upload cancelled");
+    if (path) return upload_stream(path, {}, false, cancel, progress, true);
+    const auto* bytes = reinterpret_cast<const char*>(data);
+    const auto type = video_content_type({bytes, std::min(length, media_header_size)});
+    HttpRequest request;
+    request.body.assign(bytes, length);
+    return upload_source(std::move(request), type, false, cancel, progress);
+}
+
 StoredFile StorageService::upload_image(
     const char* path, const uint8_t* data, size_t length, bool safety, bool compression,
     const Cancel& cancel, const TransferProgress& progress
@@ -350,7 +443,7 @@ StoredFile StorageService::upload_image(
         type = "image/jpeg";
     } else {
         const auto* bytes = reinterpret_cast<const char*>(data);
-        type = image_content_type({bytes, std::min(length, image_header_size)});
+        type = image_content_type({bytes, std::min(length, media_header_size)});
         request.body.assign(bytes, length);
     }
     return upload_source(std::move(request), std::move(type), safety, cancel, progress);
@@ -628,7 +721,8 @@ StoredFile StorageService::upload_file(
 }
 
 StoredFile StorageService::upload_stream(
-    const std::string& path, std::string type, bool safety, const Cancel& cancel, const TransferProgress& progress
+    const std::string& path, std::string type, bool safety, const Cancel& cancel, const TransferProgress& progress,
+    bool video
 ) {
     const auto file = std::filesystem::u8path(path);
     std::error_code error;
@@ -641,13 +735,14 @@ StoredFile StorageService::upload_stream(
     std::ifstream stream(file, std::ios::binary);
     require(bool(stream), XMAX_IO_ERROR, "Cannot open media file");
     if (type.empty()) {
-        std::array<char, image_header_size> header;
+        std::array<char, media_header_size> header;
         const auto count = static_cast<std::streamsize>(std::min<uintmax_t>(size, header.size()));
         stream.read(header.data(), count);
-        require(stream.gcount() == count, XMAX_IO_ERROR, "Cannot read image header");
-        type = image_content_type({header.data(), static_cast<size_t>(count)});
+        require(stream.gcount() == count, XMAX_IO_ERROR, "Cannot read media header");
+        const std::string_view prefix(header.data(), static_cast<size_t>(count));
+        type = video ? video_content_type(prefix) : image_content_type(prefix);
         stream.seekg(0);
-        require(bool(stream), XMAX_IO_ERROR, "Cannot rewind upload image");
+        require(bool(stream), XMAX_IO_ERROR, "Cannot rewind upload file");
     }
     HttpRequest request;
     request.upload = HttpRequest::Upload{size, [&stream, &cancel](char* buffer, size_t count) {

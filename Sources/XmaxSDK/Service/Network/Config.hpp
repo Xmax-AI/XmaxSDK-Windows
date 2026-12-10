@@ -38,6 +38,22 @@ struct Config {
      */
     xmax_environment environment = XMAX_ENVIRONMENT_CHINA;
 
+    /** Exact server ID when it differs from the locally supported model. */
+    std::string requested_model_id{};
+
+    /** Keep the server ID separate from the model used for local media sizing. */
+    void select_model(const std::string& id) {
+        for (const auto& known : realtime_models) {
+            if (id == known.identifier) {
+                model = id;
+                requested_model_id.clear();
+                return;
+            }
+        }
+        model = "x2.1";
+        requested_model_id = id;
+    }
+
     /**
      * Resolves the API root for the environment.
      *

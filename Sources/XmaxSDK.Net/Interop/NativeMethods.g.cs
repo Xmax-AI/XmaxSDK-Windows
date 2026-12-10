@@ -48,6 +48,9 @@ internal static unsafe partial class NativeMethods
     internal static partial int xmax_realtime_update_camera_format(nint @realtime, xmax_video_format* @format);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int xmax_realtime_update_camera_ratio(nint @realtime, int @ratio);
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int xmax_realtime_update_camera_preset(nint @realtime, int @preset);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

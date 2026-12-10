@@ -25,8 +25,8 @@ struct RecordingHttp : FakeHttp {
 };
 
 static void model_and_environment() {
-    const auto model = RealtimeModelDefinition::info(RealtimeModelDefinition::parse("x2.1"));
-    CHECK(std::string(model.identifier) == "x2.1" && std::string(model.display_name) == "X2.1");
+    const auto model = xmax::client::model_info(xmax::RealtimeModel::x2_2);
+    CHECK(std::string(model.identifier) == "x2.2" && std::string(model.display_name) == "X2.2");
     CHECK(model.format_count == 5 && model.default_frame_rate == 30);
     CHECK(model.default_camera_format.width == 1920 && model.default_camera_format.height == 1080);
     CHECK(model.default_camera_format.fps == 30);
@@ -41,7 +41,7 @@ static void model_and_environment() {
     }
     for (const auto identifier : {"x2.0", "x2.1.1-preview-cn", "x2.1.1-preview-us", "unknown"})
         expect_error(XMAX_INVALID_ARGUMENT, [&] { RealtimeModelDefinition::parse(identifier); });
-    for (int value : {-1, 2, 999}) {
+    for (int value : {-1, 4, 999}) {
         const auto invalid = static_cast<xmax::RealtimeModel>(value);
         CHECK(xmax::model_identifier(invalid)[0] == 0);
         expect_error(XMAX_INVALID_ARGUMENT, [&] { RealtimeModelDefinition::info(invalid); });
@@ -51,6 +51,7 @@ static void model_and_environment() {
             RealtimeModelDefinition::preset_format(static_cast<xmax_camera_preset>(value), 30);
         });
     Config config;
+    config.model = model.identifier;
     config.environment = XMAX_ENVIRONMENT_GLOBAL;
     CHECK(config.base_url() == "https://api.xmax.cloud/open/api/v1");
     CHECK(config.base_url(true) == "https://api.xmax.ai/open/api/v1");
@@ -62,8 +63,16 @@ static void model_and_environment() {
     session.create([] { return false; });
     CHECK(http->requests.front().url.find("api.xmax.cloud") != std::string::npos);
     CHECK(http->requests.back().url.find("api.xmax.ai") != std::string::npos);
-    CHECK(json::parse(http->requests.back().body)["model"] == "x2.1");
+    CHECK(json::parse(http->requests.back().body)["model"] == "x2.2");
     session.close();
+    config.select_model("preview-custom");
+    CHECK(config.model == "x2.1");
+    RealtimeSessionService custom(std::make_shared<ApiService>(config, http));
+    custom.create([] { return false; });
+    CHECK(json::parse(http->requests.back().body)["model"] == "preview-custom");
+    custom.close();
+    config.select_model("x2.2-flash");
+    CHECK(config.model == "x2.2-flash" && config.requested_model_id.empty());
     for (const auto& format : expected) {
         const auto requested = MediaService::camera_input(format);
         const auto canvas = MediaService::generation(format);
@@ -146,10 +155,9 @@ struct ProbeCamera : CameraCapture {
     void stop() noexcept override {}
 };
 
-static void flash_model() {
-    constexpr const char* identifier = "x2.1-flash";
-    const auto model = xmax::client::model_info(xmax::RealtimeModel::x2_1_flash);
-    CHECK(std::string(model.identifier) == identifier && std::string(model.display_name) == "X2.1 Flash");
+static void flash_model(xmax::RealtimeModel selected, const char* identifier, const char* display_name) {
+    const auto model = xmax::client::model_info(selected);
+    CHECK(std::string(model.identifier) == identifier && std::string(model.display_name) == display_name);
     CHECK(model.format_count == 5 && model.default_frame_rate == 30);
     CHECK(model.default_camera_format.width == 1280 && model.default_camera_format.height == 704);
     CHECK(model.default_camera_format.fps == 30);
@@ -187,7 +195,7 @@ static void flash_model() {
     CHECK(resolved.width == 1280 && resolved.height == 704 && resolved.fps == 30);
 
     xmax::client client(xmax::XmaxConfiguration{"", xmax::XmaxEnvironment::global});
-    auto controller = client.create_realtime(xmax::RealtimeConfiguration{xmax::RealtimeModel::x2_1_flash});
+    auto controller = client.create_realtime(xmax::RealtimeConfiguration{selected});
     CHECK(xmax_realtime_prepare_external(controller.get(), &full_hd) == XMAX_INVALID_ARGUMENT);
     controller.prepare(expected[0]);
     CHECK(controller.state().connection_state == xmax::realtime_connection_state::ready);
@@ -441,11 +449,11 @@ static void public_configuration() {
     CHECK(xmax_last_error_info(&error) == XMAX_OK && error.code == XMAX_INVALID_ARGUMENT);
     CHECK(xmax_last_error_info(&error) == XMAX_OK && error.code == XMAX_INVALID_ARGUMENT);
     xmax::client client(xmax::XmaxConfiguration{"", xmax::XmaxEnvironment::global});
-    auto realtime = client.create_realtime(xmax::RealtimeConfiguration{xmax::RealtimeModel::x2_1});
-    auto overseas = client.create_realtime(xmax::RealtimeConfiguration{xmax::RealtimeModel::x2_1});
+    auto realtime = client.create_realtime(xmax::RealtimeConfiguration{xmax::RealtimeModel::x2_2});
+    auto overseas = client.create_realtime("preview-custom");
     overseas.prepare({1280, 720, 30});
     CHECK(overseas.state().connection_state == xmax::realtime_connection_state::ready);
-    CHECK(realtime.camera_preset() == xmax::RealtimeCameraFormat::none);
+    CHECK(realtime.camera_format().width == 0);
     realtime.prepare({1280, 720, 30});
     const auto state = realtime.state();
     CHECK(state.connection_state == xmax::realtime_connection_state::ready && !state.reason);
@@ -454,7 +462,8 @@ static void public_configuration() {
 int main() {
     try {
         model_and_environment();
-        flash_model();
+        flash_model(RealtimeModelDefinition::parse("x2.1-flash"), "x2.1-flash", "X2.1-Flash");
+        flash_model(xmax::RealtimeModel::x2_2_flash, "x2.2-flash", "X2.2-Flash");
         error_details();
         camera_configuration();
         manual_quality_and_interaction();

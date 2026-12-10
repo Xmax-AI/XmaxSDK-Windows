@@ -17,7 +17,7 @@
 #include "external_frame_sink.hpp"
 #include <functional>
 #include <memory>
-#include "RealtimeCameraFormat.hpp"
+#include "RealtimeCameraRatio.hpp"
 #include "realtime_context.hpp"
 #include "realtime_media_stream.hpp"
 #include "realtime_state.hpp"
@@ -274,7 +274,21 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
         return local_stream();
     }
 
-    /** Creates camera capture with Web-compatible selection, capture, rotation, and warmup options. */
+    /** Creates a camera stream using the selected model's dimensions for the ratio. */
+    realtime_media_stream create_local_camera_stream(RealtimeCameraRatio ratio, xmax_camera_stream_options options) {
+        options.camera_ratio = static_cast<xmax_camera_ratio>(ratio);
+        return create_local_camera_stream_with_options(options);
+    }
+
+    /** Creates a camera stream with automatic mirroring and front camera preference. */
+    realtime_media_stream create_local_camera_stream(RealtimeCameraRatio ratio) {
+        xmax_camera_stream_options options{};
+        options.camera_position = XMAX_CAMERA_POSITION_FRONT;
+        options.mirror = -1;
+        return create_local_camera_stream(ratio, options);
+    }
+
+    /** Creates camera capture with device selection, rotation, and warmup options. */
     realtime_media_stream create_local_camera_stream_with_options(xmax_camera_stream_options options) {
         options.struct_size = sizeof(options);
         check(xmax_realtime_create_local_camera_stream_with_options(get(), &options));
@@ -692,14 +706,14 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
     /**
      * Updates camera resolution while retaining frame rate, bitrate, and encoding preference.
      *
-     * @param[in] preset The model-supported camera resolution.
+     * @param[in] ratio The desired camera aspect ratio.
      */
     void update_camera_format(
-        RealtimeCameraFormat preset
+        RealtimeCameraRatio ratio
     ) {
-        check(xmax_realtime_update_camera_preset(
+        check(xmax_realtime_update_camera_ratio(
             get(),
-            static_cast<xmax_camera_preset>(preset)
+            static_cast<xmax_camera_ratio>(ratio)
         ));
     }
 
@@ -715,20 +729,6 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
             &preset
         ));
         return result;
-    }
-
-    /**
-     * Returns the current camera preset, or none without a camera stream.
-     */
-    RealtimeCameraFormat camera_preset() const {
-        xmax_video_format format{};
-        xmax_camera_preset result{};
-        check(xmax_realtime_get_camera_format(
-            get(),
-            &format,
-            &result
-        ));
-        return static_cast<RealtimeCameraFormat>(result);
     }
 
     /**

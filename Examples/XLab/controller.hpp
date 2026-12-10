@@ -21,7 +21,7 @@
 #include <atomic>
 #include <map>
 #include <memory>
-#include <xmax/RealtimeModel.hpp>
+#include <xmax/RealtimeConfiguration.hpp>
 #include <xmax/realtime.hpp>
 struct SdkHandles {
     xmax_client client = nullptr;
@@ -190,7 +190,7 @@ class XLabController final : public QObject {
     bool close_emitted_ = false;
     void checkCloseReady();
     QString key_, mode_ = "charx";
-    xmax::RealtimeModel model_ = xmax::RealtimeModel::x2_1;
+    xmax::RealtimeModel model_ = xmax::RealtimeConfiguration{}.model;
     float volume_ = 0;
     bool volume_updating_ = false, volume_ready_ = false;
     bool beauty_enabled_ = true, beauty_updating_ = false, beauty_ready_ = false;

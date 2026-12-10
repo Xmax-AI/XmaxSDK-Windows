@@ -64,7 +64,7 @@ public sealed partial class XmaxClient : IDisposable
     /// <param name="model">The supported realtime model. The default is X2.1.</param>
     /// <returns>The model capability snapshot.</returns>
     public static unsafe ModelInfo GetModelInfo(
-        RealtimeModel model = RealtimeModel.X2_1
+        RealtimeModel model = DefaultModel
     )
     {
         NativeLibraryLoader.Initialize();
@@ -75,8 +75,9 @@ public sealed partial class XmaxClient : IDisposable
         var values = new RealtimeVideoFormat[checked((int)info.format_count)];
         if (values.Length > 5) throw new NotSupportedException("Invalid model format count.");
         for (int i = 0; i < values.Length; ++i) values[i] = RealtimeVideoFormat.From(formats[i]);
-        return new(NativeError.Text(info.identifier), NativeError.Text(info.display_name), values,
-            RealtimeVideoFormat.From(info.default_camera_format), info.minimum_input_pixels, info.maximum_input_pixels, info.input_size_alignment);
+        return new(NativeError.Text(info.identifier), NativeError.Text(info.display_name), Array.AsReadOnly(values),
+            RealtimeVideoFormat.From(info.default_camera_format), info.minimum_input_pixels, info.maximum_input_pixels, info.input_size_alignment)
+        { DefaultFrameRate = info.default_frame_rate };
     }
 
     /// <summary>Creates an independent realtime controller and captures the current UI context.</summary>
@@ -97,9 +98,9 @@ public sealed partial class XmaxClient : IDisposable
     {
         configuration ??= new();
         using var lease = handle.Borrow();
-        using var model = new Utf8(GetModelIdentifier(configuration.Model));
+        using var model = new Utf8(configuration.RequestedModelId);
         var options = new xmax_realtime_options { struct_size = (uint)sizeof(xmax_realtime_options),
-            model = model.Pointer, adaptive_quality_enabled = configuration.AdaptiveQualityEnabled ? 1 : 0 };
+            model = model.Pointer, adaptive_quality_enabled = configuration.IsAdaptiveQualityEnabled ? 1 : 0 };
         nint value = 0;
         NativeError.Check(NativeMethods.xmax_realtime_create_with_options(lease.Value, &options, &value));
         var realtime = new NativeHandle(value, HandleKind.Realtime);
@@ -114,15 +115,22 @@ public sealed partial class XmaxClient : IDisposable
         }
     }
 
+#pragma warning disable CS0618 // Preserve the default and identifiers of existing integrations.
+    internal const RealtimeModel DefaultModel = RealtimeModel.X2_1;
+
     internal static string GetModelIdentifier(RealtimeModel model) => model switch
     {
         RealtimeModel.X2_1 => "x2.1",
         RealtimeModel.X2_1Flash => "x2.1-flash",
+        RealtimeModel.X2_2 => "x2.2",
+        RealtimeModel.X2_2Flash => "x2.2-flash",
         _ => throw new ArgumentOutOfRangeException(nameof(model))
     };
 
+#pragma warning restore CS0618
+
     /// <summary>Creates a media sizing and capability service for the selected model.</summary>
-    public IMediaServicing CreateMediaService(RealtimeModel model = RealtimeModel.X2_1)
+    public IMediaServicing CreateMediaService(RealtimeModel model = DefaultModel)
     {
         NativeLibraryLoader.Initialize();
         _ = GetModelIdentifier(model);

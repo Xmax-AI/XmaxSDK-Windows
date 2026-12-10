@@ -58,6 +58,11 @@ class StorageService {
         const TransferProgress& progress
     );
 
+    /** Detect the video container without using a filename or caller-provided MIME type. */
+    StoredFile upload_video(
+        const char* path, const uint8_t* data, size_t length, const Cancel& cancel, const TransferProgress& progress
+    );
+
     /** Detect image format from the input or encode it as JPEG before uploading. */
     StoredFile upload_image(
         const char* path, const uint8_t* data, size_t length, bool safety, bool compression,
@@ -117,9 +122,10 @@ class StorageService {
 
   private:
 
-    /** Stream a file, inspecting its image header when no MIME type was supplied. */
+    /** Stream a file, inspecting its media header when no MIME type was supplied. */
     StoredFile upload_stream(
-        const std::string& path, std::string type, bool safety, const Cancel& cancel, const TransferProgress& progress
+        const std::string& path, std::string type, bool safety, const Cancel& cancel, const TransferProgress& progress,
+        bool video = false
     );
 
     /** Uploads a body after validating metadata and obtaining temporary COS credentials. */

@@ -20,26 +20,26 @@ internal sealed partial class XmaxRealtime
     /// <param name="camera">The camera selection; omission prefers a front-facing camera.</param>
     /// <param name="microphone">The microphone selected for connection; omission disables capture.</param>
     /// <param name="mirror">An explicit mirror override; null selects automatic front/default-device mirroring.</param>
-    /// <param name="captureFormat">Preferred input dimensions and rate before rotation; omission follows the target.</param>
     /// <param name="rotation">Clockwise rotation applied before mirroring, defaulting to zero.</param>
     /// <param name="warmupMs">Finite non-negative warmup at connection time before publication.</param>
     /// <returns>The local stream. Bind its video track to a preview for first-frame readiness.</returns>
-    /// <remarks>Creation retains remote playback volume. Capture format is independent of the output target.</remarks>
+    /// <remarks>Creation retains remote playback volume.</remarks>
     public Task<RealtimeMediaStream> CreateLocalCameraStreamAsync(
         RealtimeVideoFormat videoFormat = default,
-        (uint width, uint height, double? fps)? captureFormat = null,
         RealtimeCamera? camera = null,
         RealtimeMicrophone? microphone = null,
         CameraRotation rotation = CameraRotation.None,
         bool? mirror = null,
-        double warmupMs = 0)
+        double warmupMs = 0) =>
+        CreateLocalCameraStreamCoreAsync(videoFormat, null, camera, microphone, rotation, mirror, warmupMs);
+
+    private Task<RealtimeMediaStream> CreateLocalCameraStreamCoreAsync(
+        RealtimeVideoFormat videoFormat, RealtimeCameraRatio? ratio, RealtimeCamera? camera,
+        RealtimeMicrophone? microphone, CameraRotation rotation, bool? mirror, double warmupMs)
     {
         if (!Enum.IsDefined(rotation)) throw new ArgumentOutOfRangeException(nameof(rotation));
         if (!double.IsFinite(warmupMs) || warmupMs < 0)
             throw new ArgumentOutOfRangeException(nameof(warmupMs));
-        if (captureFormat is { } capture && (capture.width is 0 or > 8192 || capture.height is 0 or > 8192 ||
-            capture.fps is { } fps && (!double.IsFinite(fps) || fps <= 0 || fps > int.MaxValue)))
-            throw new ArgumentOutOfRangeException(nameof(captureFormat));
         camera ??= RealtimeCamera.Position(CameraPosition.Front);
         microphone ??= RealtimeMicrophone.Disabled;
         return ChangeLocalMediaAsync(async () =>
@@ -57,7 +57,7 @@ internal sealed partial class XmaxRealtime
                 return await operations.Run(value => NativeCancellation.Run(
                     startup.Token,
                     () => {
-                        CreateCamera(value, videoFormat, camera, microphone, mirror, captureFormat, rotation, warmupMs);
+                        CreateCamera(value, videoFormat, camera, microphone, mirror, ratio, rotation, warmupMs);
                         return CreateLocalStream(value, cameraPreview: true, cameraDeviceId: camera.DeviceId);
                     },
                     () => NativeMethods.xmax_realtime_close(value)
@@ -85,39 +85,16 @@ internal sealed partial class XmaxRealtime
     private Task CancelCameraStartup() => cameraStartup is null ? Task.CompletedTask
         : cameraStartupCancellation ??= cameraStartup.CancelAsync();
 
-    /// <summary>Creates camera media using a model-supported preset and the same optional capture parameters.</summary>
+    /// <summary>Creates camera media using the model-specific dimensions for an aspect ratio.</summary>
     public Task<RealtimeMediaStream> CreateLocalCameraStreamAsync(
-        RealtimeCameraFormat videoFormat,
-        (uint width, uint height, double? fps)? captureFormat = null,
+        RealtimeCameraRatio videoFormat,
         RealtimeCamera? camera = null,
         RealtimeMicrophone? microphone = null,
         CameraRotation rotation = CameraRotation.None,
         bool? mirror = null,
         double warmupMs = 0) =>
-        CreateLocalCameraStreamAsync(ResolveCameraFormat(videoFormat), captureFormat, camera, microphone,
-            rotation, mirror, warmupMs);
-
-    private RealtimeVideoFormat ResolveCameraFormat(RealtimeCameraFormat videoFormat)
-    {
-        var size = videoFormat switch
-        {
-            RealtimeCameraFormat.Resolution1920x1080 => (1920u, 1080u),
-            RealtimeCameraFormat.Resolution1080x1920 => (1080u, 1920u),
-            RealtimeCameraFormat.Resolution1408x1408 => (1408u, 1408u),
-            RealtimeCameraFormat.Resolution1152x1536 => (1152u, 1536u),
-            RealtimeCameraFormat.Resolution1536x1152 => (1536u, 1152u),
-            RealtimeCameraFormat.Resolution704x1280 => (704u, 1280u),
-            RealtimeCameraFormat.Resolution1280x704 => (1280u, 704u),
-            RealtimeCameraFormat.Resolution960x960 => (960u, 960u),
-            RealtimeCameraFormat.Resolution1024x768 => (1024u, 768u),
-            RealtimeCameraFormat.Resolution768x1024 => (768u, 1024u),
-            _ => throw new ArgumentOutOfRangeException(nameof(videoFormat))
-        };
-        foreach (var format in XmaxClient.GetModelInfo(Configuration.Model).SupportedFormats)
-            if ((format.Width, format.Height) == size)
-                return format;
-        throw new ArgumentException("The model does not support the camera format.", nameof(videoFormat));
-    }
+        CreateLocalCameraStreamCoreAsync(default, Enum.IsDefined(videoFormat) ? videoFormat :
+            throw new ArgumentOutOfRangeException(nameof(videoFormat)), camera, microphone, rotation, mirror, warmupMs);
 
     internal Task CompleteLocalCameraPreviewAsync(ulong revision) =>
         Run(value => NativeError.Check(NativeMethods.xmax_realtime_complete_camera_preview(value, revision)));
@@ -168,12 +145,11 @@ internal sealed partial class XmaxRealtime
     }
 
     /// <summary>Changes camera dimensions while preserving the current frame rate and encoding options.</summary>
-    public Task UpdateCameraFormatAsync(RealtimeCameraFormat preset) => ChangeLocalMediaAsync(() => Run(value =>
+    public Task UpdateCameraFormatAsync(RealtimeCameraRatio videoFormat) => ChangeLocalMediaAsync(() => Run(value =>
     {
-        if (!Enum.IsDefined(preset))
-            throw new ArgumentOutOfRangeException(nameof(preset));
-        // The native enum reserves zero for the absence of a camera preset.
-        NativeError.Check(NativeMethods.xmax_realtime_update_camera_preset(value, (int)preset + 1));
+        if (!Enum.IsDefined(videoFormat))
+            throw new ArgumentOutOfRangeException(nameof(videoFormat));
+        NativeError.Check(NativeMethods.xmax_realtime_update_camera_ratio(value, (int)videoFormat));
         RefreshLocalTrackFormat(value);
     }));
 
@@ -189,19 +165,9 @@ internal sealed partial class XmaxRealtime
     /// <summary>Reads the active camera format, or null when no camera is active.</summary>
     public Task<RealtimeVideoFormat?> GetCurrentCameraVideoFormatAsync() => operations.Run<RealtimeVideoFormat?>(ReadCameraFormat);
 
-    /// <summary>Reads the resolution preset of the active camera.</summary>
-    public Task<RealtimeCameraFormat?> GetCurrentCameraFormatAsync() =>
-        operations.Run<RealtimeCameraFormat?>(ReadCameraPreset);
-
-    private static unsafe RealtimeCameraFormat? ReadCameraPreset(nint value)
-    {
-        xmax_video_format format;
-        int nativePreset;
-        NativeError.Check(NativeMethods.xmax_realtime_get_camera_format(value, &format, &nativePreset));
-        // The native enum reserves zero for the absence of a camera preset.
-        var preset = (RealtimeCameraFormat)(nativePreset - 1);
-        return Enum.IsDefined(preset) ? preset : null;
-    }
+    /// <summary>Reads the resolved camera format, or null when no camera is active.</summary>
+    public Task<RealtimeVideoFormat?> GetCurrentCameraFormatAsync() =>
+        GetCurrentCameraVideoFormatAsync();
 
     private static unsafe RealtimeVideoFormat? ReadCameraFormat(nint value)
     {
@@ -214,7 +180,7 @@ internal sealed partial class XmaxRealtime
 
     private static unsafe void CreateCamera(
         nint realtime, RealtimeVideoFormat format, RealtimeCamera selection, RealtimeMicrophone microphone,
-        bool? mirror, (uint width, uint height, double? fps)? captureFormat, CameraRotation rotation, double warmupMs)
+        bool? mirror, RealtimeCameraRatio? ratio, CameraRotation rotation, double warmupMs)
     {
         using var camera = new Utf8(selection.DeviceId);
         using var recording = new Utf8(microphone.DeviceId);
@@ -223,9 +189,7 @@ internal sealed partial class XmaxRealtime
             device_id = camera.Pointer,
             camera_position = (int)(selection.PreferredPosition ?? CameraPosition.Unspecified),
             video_format = format.Native,
-            capture_width = captureFormat?.width ?? 0,
-            capture_height = captureFormat?.height ?? 0,
-            capture_fps = captureFormat?.fps ?? 0,
+            camera_ratio = (int)ratio.GetValueOrDefault(),
             rotation = (int)rotation,
             mirror = mirror is { } mirrored ? mirrored ? 1 : 0 : -1,
             microphone = !microphone.IsEnabled ? 0 : microphone.DeviceId is null ? 1 : 2,

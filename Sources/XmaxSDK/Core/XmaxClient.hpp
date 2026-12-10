@@ -93,7 +93,7 @@ class XmaxClient {
         auto api = api_;
         if (!model.empty() && model != api_->config().model) {
             auto config = api_->config();
-            config.model = model;
+            config.select_model(model);
             api = std::make_shared<ApiService>(
                 std::move(config),
                 api_->transport()

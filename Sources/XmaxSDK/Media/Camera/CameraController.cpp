@@ -213,7 +213,6 @@ void CameraController::start(
     auto before_rotation = format;
     if (processing.rotation == 90 || processing.rotation == 270)
         std::swap(before_rotation.width, before_rotation.height);
-    const auto capture_format = processing.capture_format.value_or(before_rotation);
     stop();
     XmaxLogger::write(
         LogCategory::Media,
@@ -240,11 +239,9 @@ void CameraController::start(
 
     auto binding = std::make_shared<Recovery>();
     binding->device = device;
-    binding->format = capture_format;
+    binding->format = before_rotation;
     binding->failure = output.failure;
-    binding->check_orientation = processing.rotation == 0 && format.width != format.height &&
-        capture_format.width != capture_format.height &&
-        (format.width > format.height) == (capture_format.width > capture_format.height);
+    binding->check_orientation = processing.rotation == 0 && format.width != format.height;
     const auto metrics = std::make_shared<CameraMetrics>();
     CaptureCallbacks callbacks;
     callbacks.frame = [this, output, metrics, before_rotation, processing, format,
@@ -368,7 +365,7 @@ void CameraController::start(
         queue_capture(std::packaged_task<void()>([&, binding] {
             require(!cancel() && !binding->cancelled, XMAX_CANCELLED, "Camera startup cancelled");
             capture_ = factory_();
-            capture_->start(device, capture_format, binding->callbacks, cancel);
+            capture_->start(device, before_rotation, binding->callbacks, cancel);
             if (!wait_for_first_frame) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (failure_)
