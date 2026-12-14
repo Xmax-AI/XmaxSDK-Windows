@@ -56,7 +56,11 @@ bool XmaxRealtimeManager::generate_impl(
         stream_,
         context,
         false,
-        cancel
+        cancel,
+        [this] {
+            if (auto* file = media_.file())
+                file->play();
+        }
     );
     render_.wait_displayable_result(epoch, cancel);
     require(

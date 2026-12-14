@@ -14,6 +14,43 @@ namespace Xmax.SDK;
 
 internal sealed partial class XmaxRealtime
 {
+    /// <inheritdoc/>
+    public Task<RealtimeMediaStream> CreateLocalVideoStreamAsync(
+        string file,
+        bool loop = true,
+        bool includeAudio = true
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+        if (file.Contains('\0'))
+            throw new ArgumentException("Invalid video file path.", nameof(file));
+
+        return ChangeLocalMediaAsync(() => operations.Run(value => CreateFileStream(
+            value,
+            file,
+            loop,
+            includeAudio
+        )));
+    }
+
+    private unsafe RealtimeMediaStream CreateFileStream(
+        nint value,
+        string file,
+        bool loop,
+        bool includeAudio
+    )
+    {
+        using var path = new Utf8(file);
+        NativeError.Check(NativeMethods.xmax_realtime_create_local_video_stream(
+            value,
+            path.Pointer,
+            loop ? 1 : 0,
+            includeAudio ? 1 : 0
+        ));
+
+        return CreateLocalStream(value);
+    }
+
     /// <summary>Starts an app-owned video source and returns a local stream for preview.</summary>
     /// <param name="source">The external source providing video and optional PCM.</param>
     /// <param name="videoFormat">The optional processing format. Omit it to use the source format.</param>

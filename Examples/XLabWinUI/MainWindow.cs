@@ -137,6 +137,8 @@ public sealed partial class MainWindow : Window
     }
     private void ModelChanged(object? sender, PropertyChangedEventArgs args)
     {
+        if (args.PropertyName == nameof(Model.VideoFile))
+            LocalView.ContentMode = RemoteView.ContentMode = Model.VideoFile is null ? VideoContentMode.Fill : VideoContentMode.Fit;
         RefreshUi();
         if (Model.HasRecordingToSave && !Model.IsFinishingRecording) _ = PresentRecordingSaveAsync();
         if (args.PropertyName == nameof(Model.Error)) { toastTimer.Stop(); if (Model.Error.Length > 0) toastTimer.Start(); }
@@ -148,7 +150,7 @@ public sealed partial class MainWindow : Window
         sessionControls.Visibility = workspace.Visibility = Model.Active ? Visibility.Visible : Visibility.Collapsed;
         previewBadge.Visibility = previewFooter.Visibility = Model.IsPreview ? Visibility.Visible : Visibility.Collapsed;
         cameraButton.Visibility = Model.IsPreview ? Visibility.Collapsed : Visibility.Visible;
-        cameraButton.Text = Model.SelectedCamera?.Name ?? "Select Camera";
+        cameraButton.Text = System.IO.Path.GetFileName(Model.VideoFile) ?? Model.SelectedCamera?.Name ?? "Select Camera";
         modelButton.Text = sessionModelLabel.Text = Model.ModelDisplayName;
         keyButton.Text = Model.KeyLabel;
         cameraButton.IsEnabled = modelButton.IsEnabled = keyButton.IsEnabled = StartButton.IsEnabled = Model.CanEdit && !closing && !Model.HasRecordingToSave && !Model.IsFinishingRecording;
@@ -160,7 +162,7 @@ public sealed partial class MainWindow : Window
         recordButton.Refresh();
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(recordButton, Model.RecordLabel);
         stopButton.IsEnabled = !closing;
-        StartButton.Text = Model.StartLabel; stopButton.Text = Model.StopLabel;
+        StartButton.Text = Model.StartLabel; Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(StartButton, Model.StartLabel); stopButton.Text = Model.StopLabel;
         beautyButton.Accent = Model.BeautyEnabled; beautyButton.IsEnabled = Model.BeautyCanEdit && !closing;
         beautyPanel.Visibility = Model.BeautyPanelVisible ? Visibility.Visible : Visibility.Collapsed;
         beautyPanel.IsEnabled = Model.BeautyCanEdit && !closing;

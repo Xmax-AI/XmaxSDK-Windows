@@ -256,6 +256,31 @@ try
             Check((await realtime.GetStateAsync()).ConnectionState == RealtimeConnectionState.Ready, "independent child");
         }
     });
+    await Test("local file video derives format and supports optional looping and audio", async () =>
+    {
+        var parameters = typeof(IXmaxRealtimeManaging).GetMethod("CreateLocalVideoStreamAsync")!.GetParameters();
+        Check(parameters.Select(p => p.Name).SequenceEqual(["file", "loop", "includeAudio"]), "file stream signature");
+        Check(!parameters[0].IsOptional && parameters[1].DefaultValue is true && parameters[2].DefaultValue is true,
+            "file stream defaults");
+        using var client = new XmaxClient();
+        await using var realtime = client.CreateRealtimeManager();
+        await ThrowsAsync<ArgumentException>(() => realtime.CreateLocalVideoStreamAsync(" "));
+        await ThrowsAsync<ArgumentException>(() => realtime.CreateLocalVideoStreamAsync("file\0.mp4"));
+        await ThrowsAsync<XmaxException>(() => realtime.CreateLocalVideoStreamAsync("not-a-file.mp4"));
+        Check((await realtime.GetStateAsync()).ConnectionState == RealtimeConnectionState.Idle, "bad file releases media");
+        if (Environment.GetEnvironmentVariable("XMAX_TEST_VIDEO_FILE") is not { Length: > 0 } file) return;
+        foreach (bool defaults in new[] { true, false })
+        {
+            var stream = defaults ? await realtime.CreateLocalVideoStreamAsync(file)
+                : await realtime.CreateLocalVideoStreamAsync(file, loop: false, includeAudio: false);
+            Check((await realtime.GetStateAsync()).ConnectionState == RealtimeConnectionState.Ready, "file is ready");
+            using var frame = stream.VideoTrack.TryAcquireFrame() ?? throw new Exception("Missing file preview");
+            Check(frame.Width > 0 && frame.Height > 0 && !frame.Mirrored, "file dimensions and orientation");
+            Check(frame.CopyBgra().Length == frame.Width * frame.Height * 4, "decoded preview pixels");
+            await ThrowsAsync<XmaxException>(() => realtime.CreateLocalVideoStreamAsync(file));
+            await realtime.CloseAsync();
+        }
+    });
     await Test("camera creation options retain playback and reject invalid inputs without replacing media", async () =>
     {
         using var client = new XmaxClient();

@@ -97,12 +97,31 @@ public sealed partial class MainWindow
     {
         var button = new Button { Template = Theme.ButtonTemplate, Padding = new(0), Background = Theme.Brush("#47000000"), BorderBrush = Theme.Brush("#29FFFFFF"), BorderThickness = new(1), CornerRadius = new(16), Width = 158, Height = 32, HorizontalAlignment = HorizontalAlignment.Center, Margin = new(0, 20, 0, 0) };
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center };
-        row.Children.Add(new Glyph { Kind = "microphone", Width = 14, Height = 14, Foreground = Theme.Brush("#8CFFFFFF"), VerticalAlignment = VerticalAlignment.Center }); row.Children.Add(Theme.Text("Microphone", 13, "#8CFFFFFF"));
+        row.Children.Add(new Glyph { Kind = "microphone", Width = 14, Height = 14, Foreground = Theme.Brush("#8CFFFFFF"), VerticalAlignment = VerticalAlignment.Center });
+        var label = Theme.Text("Microphone", 13, "#8CFFFFFF");
+        row.Children.Add(label);
         var track = new Border { Width = 30, Height = 18, CornerRadius = new(9), Background = Theme.Brush("#2EFFFFFF"), VerticalAlignment = VerticalAlignment.Center };
         var knob = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 14, Height = 14, Fill = Theme.Brush("#FFFFFF"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new(2, 0, 0, 0) };
         track.Child = knob; row.Children.Add(track); button.Content = row;
-        AutomationProperties.SetName(button, "Microphone"); Theme.Bind(button, Button.IsEnabledProperty, nameof(Model.CanEdit), Model);
-        button.Click += (_, _) => { Model.Microphone = !Model.Microphone; track.Background = Theme.Brush(Model.Microphone ? "#2F46E2" : "#2EFFFFFF"); knob.HorizontalAlignment = Model.Microphone ? HorizontalAlignment.Right : HorizontalAlignment.Left; knob.Margin = Model.Microphone ? new(0, 0, 2, 0) : new(2, 0, 0, 0); };
+        Theme.Bind(button, Button.IsEnabledProperty, nameof(Model.CanEdit), Model);
+        void RefreshAudio()
+        {
+            bool fromFile = Model.VideoFile is not null;
+            bool enabled = fromFile ? Model.IncludeFileAudio : Model.Microphone;
+            label.Text = fromFile ? "File Audio" : "Microphone";
+            AutomationProperties.SetName(button, label.Text);
+            track.Background = Theme.Brush(enabled ? "#2F46E2" : "#2EFFFFFF");
+            knob.HorizontalAlignment = enabled ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+            knob.Margin = enabled ? new(0, 0, 2, 0) : new(2, 0, 0, 0);
+        }
+        button.Click += (_, _) =>
+        {
+            if (Model.VideoFile is null) Model.Microphone = !Model.Microphone;
+            else Model.IncludeFileAudio = !Model.IncludeFileAudio;
+            RefreshAudio();
+        };
+        Model.PropertyChanged += (_, args) => { if (args.PropertyName == nameof(Model.VideoFile)) RefreshAudio(); };
+        RefreshAudio();
         return button;
     }
     private void ConfigureVideo(Grid panel, UIElement video, TextBlock placeholder, StackPanel metrics, bool result)

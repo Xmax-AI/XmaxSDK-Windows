@@ -274,6 +274,38 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
         return local_stream();
     }
 
+    /**
+     * Creates a local stream and waits for its first preview frame.
+     *
+     * @param[in] file The UTF-8 path to a local video file.
+     * @param[in] loop Whether to repeat playback instead of holding the last frame.
+     * @param[in] include_audio Whether to publish file audio or silence if the file has no audio track.
+     * @return The local stream to pass to generation.
+     * @throws error If the controller is not idle or the file cannot be prepared.
+     * @see xmax_realtime_create_local_video_stream for playback timing and file lifetime.
+     */
+    realtime_media_stream create_local_video_stream(
+        const std::string& file,
+        bool loop = true,
+        bool include_audio = true
+    ) {
+        if (file.find('\0') != std::string::npos)
+            throw error(
+                XMAX_INVALID_ARGUMENT,
+                "Video path cannot contain NUL"
+            );
+
+        check(
+            xmax_realtime_create_local_video_stream(
+                get(),
+                file.c_str(),
+                loop,
+                include_audio
+            )
+        );
+        return local_stream();
+    }
+
     /** Creates a camera stream using the selected model's dimensions for the ratio. */
     realtime_media_stream create_local_camera_stream(RealtimeCameraRatio ratio, xmax_camera_stream_options options) {
         options.camera_ratio = static_cast<xmax_camera_ratio>(ratio);

@@ -96,6 +96,18 @@ class EncodingController {
 
     }
 
+    /**
+     * Returns automatic bitrate limits with a preference for maintaining the frame rate.
+     */
+    static constexpr xmax_encoding_config defaults() {
+        return {
+            sizeof(xmax_encoding_config),
+            -1,
+            0,
+            XMAX_ENCODER_MAINTAIN_FRAMERATE
+        };
+    }
+
     /** Returns the current encoder overrides. */
     xmax_encoding_config config() const { return value_; }
 
@@ -141,11 +153,6 @@ class EncodingController {
     /**
      * The unspecified minimum bitrate defaults to min(500, maximum bitrate), in kbps.
      */
-    xmax_encoding_config value_{
-        sizeof(xmax_encoding_config),
-        -1,
-        0,
-        XMAX_ENCODER_MAINTAIN_FRAMERATE
-    };
+    xmax_encoding_config value_ = defaults();
 };
 } // namespace xmax::detail

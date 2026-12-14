@@ -234,6 +234,77 @@ uint64_t XmaxRealtimeManager::prepare(
 }
 
 /**
+ * Reserves the media binding before opening the file so failures apply only to the current source.
+ */
+void XmaxRealtimeManager::create_local_video_stream(
+    const std::string& path,
+    bool loop,
+    bool include_audio,
+    VideoFileFactory factory
+) {
+    lifecycle_.run(
+        OperationKind::Media,
+        [&](const Lifecycle::Token& token) {
+            require(
+                lifecycle_.state() == XMAX_IDLE,
+                XMAX_INVALID_STATE,
+                "Stop existing local media before opening a file"
+            );
+            require(
+                !path.empty(),
+                XMAX_INVALID_ARGUMENT,
+                "A local video file is required"
+            );
+
+            token.failure_scope(Scope::All);
+            errors_.reset();
+            change_state(XMAX_PREPARING);
+            bind_local();
+            const auto binding = media_epoch_.load();
+
+            auto player = std::make_unique<LocalVideoPlayer>(
+                media_.external(),
+                binding,
+                [this, binding](Error error) {
+                    external_failure(
+                        binding,
+                        std::move(error)
+                    );
+                }
+            );
+            const auto format = player->open(
+                path,
+                loop,
+                include_audio,
+                model_info(),
+                std::move(factory),
+                token.cancellation()
+            );
+            token.ensure_current();
+
+            stream_.mirror(false);
+            render_.mirror(
+                false,
+                mirror_.remote_view != 0
+            );
+            mirror_.local_preview = mirror_.published_video = 0;
+            stream_.encoding(EncodingController::defaults());
+
+            media_.prepare_file(
+                std::move(player),
+                format,
+                binding,
+                include_audio
+            );
+            complete_state(
+                XMAX_READY,
+                token
+            );
+        }
+    );
+}
+
+/**
  * Publishes readiness only after the application installs frame delivery on this binding.
  *
  * @param[in] binding The pending receiver revision.
@@ -358,7 +429,7 @@ bool XmaxRealtimeManager::requesting(
 ) const {
     std::lock_guard<std::mutex> lock(media_binding_mutex_);
     return (binding == 0 || media_epoch_ == binding) && failed_media_epoch_ != media_epoch_.load() &&
-           !media_.camera_active() && media_.external().bound();
+           !media_.sdk_owned() && media_.external().bound();
 }
 
 /**
@@ -375,13 +446,13 @@ void XmaxRealtimeManager::push(
     uint64_t binding
 ) {
     if (binding != 0) {
-        if (media_epoch_ != binding || failed_media_epoch_ == binding || media_.camera_active())
+        if (media_epoch_ != binding || failed_media_epoch_ == binding || media_.sdk_owned())
             return;
     } else {
         require(
-            !media_.camera_active(),
+            !media_.sdk_owned(),
             XMAX_INVALID_STATE,
-            "External frames cannot replace SDK camera capture"
+            "External frames cannot replace SDK camera or file input"
         );
     }
 
@@ -601,6 +672,9 @@ void XmaxRealtimeManager::connect_impl(
         XMAX_CANCELLED,
         "Operation cancelled"
     );
+
+    if (auto* file = media_.file())
+        file->prime();
     if (capture_microphone)
         media_.microphone().activate();
     timing_.finish_join();
@@ -794,6 +868,9 @@ xmax_quality_status XmaxRealtimeManager::quality() {
 Lifecycle::CleanupResult XmaxRealtimeManager::cleanup(
     Scope scope
 ) {
+    if (auto* file = media_.file())
+        file->pause();
+
     if (scope == Scope::Generation) {
         render_.unbind(lifecycle_.epoch());
         try {
@@ -1094,7 +1171,7 @@ void XmaxRealtimeManager::push_audio(
     const xmax_external_audio_frame& frame,
     uint64_t binding
 ) {
-    if (binding == 0 || media_epoch_ != binding || failed_media_epoch_ == binding || media_.camera_active())
+    if (binding == 0 || media_epoch_ != binding || failed_media_epoch_ == binding || media_.sdk_owned())
         return;
     try {
         media_.external().push_audio(

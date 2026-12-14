@@ -41,7 +41,12 @@ public sealed partial class XmaxRealtimeVideoView : Grid
     public static readonly DependencyProperty ContentModeProperty = DependencyProperty.Register(nameof(ContentMode), typeof(VideoContentMode),
         typeof(XmaxRealtimeVideoView), new PropertyMetadata(VideoContentMode.Fill, (owner, _) => ((XmaxRealtimeVideoView)owner).UpdateLayoutMode()));
 
-    private readonly Image image = new() { HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch };
+    // Center horizontal overflow so mirroring a wide Fill frame keeps the crop symmetric.
+    private readonly Image image = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Stretch
+    };
 
     private readonly ScaleTransform mirrorTransform = new();
     private bool frameMirrored;

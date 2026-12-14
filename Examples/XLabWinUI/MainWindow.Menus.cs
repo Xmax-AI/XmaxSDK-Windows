@@ -47,15 +47,38 @@ public sealed partial class MainWindow
         var list = new StackPanel { Spacing = 2 };
         foreach (var camera in Model.Cameras)
         {
-            bool selected = Model.SelectedCamera?.Id == camera.Id;
+            bool selected = Model.VideoFile is null && Model.SelectedCamera?.Id == camera.Id;
             var row = new Grid(); row.ColumnDefinitions.Add(new()); row.ColumnDefinitions.Add(new() { Width = new(22) });
             var text = Theme.Text(camera.Name, 12, selected ? "#2F46E2" : "#111318"); text.FontFamily = new("Microsoft YaHei UI"); text.TextTrimming = TextTrimming.CharacterEllipsis; row.Children.Add(text);
             if (selected) { var check = Theme.Text("✓", 12, "#2F46E2"); check.FontFamily = new("Segoe UI Symbol"); check.HorizontalAlignment = HorizontalAlignment.Right; Grid.SetColumn(check, 1); row.Children.Add(check); }
             var button = new Button { Template = Theme.ButtonTemplate, Content = row, Height = 34, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new(8, 0, 8, 0), CornerRadius = new(8), BorderThickness = new(0), Background = Theme.Brush(selected ? "#EEF1FF" : "#00FFFFFF") };
             AutomationProperties.SetName(button, camera.Name);
-            button.Click += (_, _) => { Model.SelectedCamera = camera; ClosePopups(); }; list.Children.Add(button);
+            button.Click += (_, _) => { Model.VideoFile = null; Model.SelectedCamera = camera; ClosePopups(); }; list.Children.Add(button);
         }
         if (Model.Cameras.Count == 0) list.Children.Add(Theme.Text("No cameras found", 12, "#6B7380"));
+        var choose = new Button
+        {
+            Template = Theme.ButtonTemplate, Content = Theme.Text("Choose Video File…", 12, "#2F46E2"),
+            Height = 34, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
+            Padding = new(8, 0, 8, 0), CornerRadius = new(8), BorderThickness = new(0),
+            Background = Theme.Brush(Model.VideoFile is null ? "#00FFFFFF" : "#EEF1FF")
+        };
+        AutomationProperties.SetName(choose, "Choose Video File");
+        choose.Click += async (_, _) =>
+        {
+            ClosePopups();
+            try
+            {
+                var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.VideosLibrary };
+                foreach (string extension in new[] { ".mp4", ".mov", ".m4v", ".avi", ".wmv", ".mkv", ".webm" })
+                    picker.FileTypeFilter.Add(extension);
+                WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+                var file = await picker.PickSingleFileAsync();
+                if (file is not null) Model.VideoFile = file.Path;
+            }
+            catch (Exception error) { Model.ReportError(error); }
+        };
+        list.Children.Add(choose);
         OpenPopup(cameraButton, list, 276, 8);
     }
     private void OpenModels()

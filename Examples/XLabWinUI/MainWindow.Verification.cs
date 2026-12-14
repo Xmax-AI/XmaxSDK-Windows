@@ -201,6 +201,20 @@ public sealed partial class MainWindow
                 }
                 ClosePopups();
             }
+            else if (mode == "--smoke-test-file")
+            {
+                Model.VideoFile = Environment.GetEnvironmentVariable("XMAX_TEST_VIDEO_FILE")
+                    ?? throw new InvalidOperationException("Set XMAX_TEST_VIDEO_FILE to a local video.");
+                Check(StartButton.Text == "Start Video" && Model.IncludeFileAudio, "File selection did not update controls.");
+                Check(LocalView.ContentMode == VideoContentMode.Fit && RemoteView.ContentMode == VideoContentMode.Fit,
+                    "Video files must fit within the preview.");
+                await Model.PreviewAsync();
+                await UntilAsync(() => LocalView.PresentedFrameCount > 0);
+                await Task.Delay(400);
+                Check(Model.Error.Length == 0, Model.Error);
+                Check(LocalView.PresentedFrameCount == 1 && Model.State == RealtimeConnectionState.Ready,
+                    "File should stay on its first frame until generation.");
+            }
             else if (mode is "--smoke-test-camera" or "--smoke-test-live")
             {
                 string camera = Environment.GetEnvironmentVariable("XMAX_SMOKE_CAMERA") ?? "MacBook";

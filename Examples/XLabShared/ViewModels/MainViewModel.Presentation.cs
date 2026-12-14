@@ -33,9 +33,9 @@ internal sealed partial class MainViewModel
     public bool CanEdit => !Busy;
     public string LocalPlaceholder => IsPreview ? "UI Preview\nCamera is disabled" : "";
     public string ResultPlaceholder => IsPreview ? "UI Preview\nGeneration is disabled" : RemoteReady ? "" : State == RealtimeConnectionState.Connected ? "Generating…" : "Select a reference to generate…";
-    public string LocalTitle => IsPreview ? "Local" : string.IsNullOrEmpty(SelectedCamera?.Name) ? "Local" : "Local · " + SelectedCamera.Name;
+    public string LocalTitle => IsPreview ? "Local" : VideoFile is not null ? "Local · " + System.IO.Path.GetFileName(VideoFile) : string.IsNullOrEmpty(SelectedCamera?.Name) ? "Local" : "Local · " + SelectedCamera.Name;
     public string KeyLabel => ApiKey.Length == 0 ? "" : "****************";
-    public string StartLabel => Busy ? "Starting…" : IsPreview ? "Preview UI" : "Start Camera";
+    public string StartLabel => Busy ? "Starting…" : IsPreview ? "Preview UI" : VideoFile is not null ? "Start Video" : "Start Camera";
     public string StopLabel => IsPreview ? "Exit Preview" : "Stop Session";
     public string Elapsed => IsPreview ? "Preview" : (DateTimeOffset.UtcNow - (startedAt ?? DateTimeOffset.UtcNow)).ToString(@"mm\:ss");
     public bool StatisticsVisible { get => statisticsVisible; set { statisticsVisible = value; Changed(); } }
@@ -97,7 +97,7 @@ internal sealed partial class MainViewModel
     {
         if (IsPreview) { Active = true; MarkSelected(CharacterReferences.First(item => !item.IsUpload)); return; }
         if (string.IsNullOrWhiteSpace(ApiKey)) { RequireKey(); return; }
-        if (SelectedCamera is null) { RequireCamera(); return; }
+        if (VideoFile is null && SelectedCamera is null) { RequireCamera(); return; }
         var first = CharacterReferences.First(item => !item.IsUpload);
         SelectedMode = "charx";
         MarkSelected(first);

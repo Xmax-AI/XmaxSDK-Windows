@@ -13,12 +13,13 @@
 #include "Media/Camera/CameraController.hpp"
 #include "Media/Interaction/InteractionController.hpp"
 #include "Media/External/ExternalVideoController.hpp"
+#include "Media/Video/LocalVideoPlayer.hpp"
 #include <algorithm>
 
 namespace xmax::detail {
 
 /**
- * Manages mutually exclusive SDK camera and external inputs through a shared frame-delivery channel.
+ * Manages camera, file and application inputs through one shared frame delivery channel.
  */
 class MediaController {
 
@@ -28,6 +29,42 @@ class MediaController {
      * The local interaction samples waiting for generation-task delivery.
      */
     InteractionController interaction;
+
+    /**
+     * Returns the borrowed file player on the lifecycle queue, or null for other inputs.
+     *
+     * Closing or replacing the current source invalidates the pointer.
+     */
+    LocalVideoPlayer* file() const {
+        return file_.get();
+    }
+
+    /**
+     * Replaces the current input with a prepared player and delivers its first preview frame.
+     *
+     * @param[in] player Transfers ownership of the decoder workers to this controller.
+     * @param[in] format The output dimensions and frame rate resolved during file preparation.
+     * @param[in] binding The media revision used to reject stale audio.
+     * @param[in] audio Whether the channel accepts audio from the player.
+     */
+    void prepare_file(
+        std::unique_ptr<LocalVideoPlayer> player,
+        xmax_video_format format,
+        uint64_t binding,
+        bool audio
+    ) {
+        close();
+        source_ = Source::File;
+        external_.prepare(
+            format,
+            binding,
+            audio,
+            format
+        );
+
+        file_ = std::move(player);
+        file_->preview();
+    }
 
     /**
      * Combines camera capture and external frame delivery using the supplied camera factory.
@@ -80,14 +117,15 @@ class MediaController {
     }
 
     /**
-     * Stops capture and clears input binding and device state.
+     * Joins the file workers before releasing the shared delivery channel and any capture devices.
      */
     void close() {
+        file_.reset();
         microphone_.close();
         camera_.stop();
         external_.close();
         interaction.clear();
-        camera_active_ = false;
+        source_ = Source::External;
         device_.clear();
     }
 
@@ -134,7 +172,7 @@ class MediaController {
         close();
         processing_ = processing;
         external_.prepare(format);
-        camera_active_ = true;
+        source_ = Source::Camera;
 
         try {
             device_ = device;
@@ -201,7 +239,14 @@ class MediaController {
      * Reports whether SDK camera input is bound.
      */
     bool camera_active() const {
-        return camera_active_.load();
+        return source_ == Source::Camera;
+    }
+
+    /**
+     * Reports whether XmaxSDK supplies the frames and must reject application submissions.
+     */
+    bool sdk_owned() const {
+        return source_ != Source::External;
     }
 
     double camera_warmup_ms() const { return camera_active() ? processing_.warmup_ms : 0; }
@@ -249,7 +294,7 @@ class MediaController {
         const Cancel& cancel
     ) {
         require(
-            camera_active_,
+            camera_active(),
             XMAX_INVALID_STATE,
             "No camera stream is active"
         );
@@ -305,9 +350,35 @@ class MediaController {
     MicrophoneCaptureController microphone_;
 
     /**
-     * The atomic flag indicating an SDK camera binding.
+     * The producer allowed to submit frames to the channel.
      */
-    std::atomic<bool> camera_active_{false};
+    enum class Source {
+
+        /**
+         * The application supplies frames when the channel is bound.
+         */
+        External,
+
+        /**
+         * The SDK camera supplies captured frames.
+         */
+        Camera,
+
+        /**
+         * The file player supplies decoded frames.
+         */
+        File
+    };
+
+    /**
+     * The source kind visible to frame consumers outside the lifecycle queue.
+     */
+    std::atomic<Source> source_{Source::External};
+
+    /**
+     * The file player owned by the current binding and accessed only on the lifecycle queue.
+     */
+    std::unique_ptr<LocalVideoPlayer> file_;
 
     /**
      * The current camera's device identifier.

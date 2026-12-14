@@ -272,4 +272,17 @@ void ExternalVideoController::push_audio(
         audio_converter_.reset();
     }
 }
+
+/**
+ * Checks the delivery deadline under the publication lock so a delayed packet cannot start a burst.
+ */
+void ExternalVideoController::push_file_audio(
+    const ExternalAudioPacket& packet,
+    uint64_t binding,
+    Clock::time_point deadline
+) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (binding_ == binding && has_audio_ && requesting_ && audio_ && Clock::now() <= deadline)
+        audio_(packet);
+}
 } // namespace xmax::detail

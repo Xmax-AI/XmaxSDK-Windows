@@ -3759,6 +3759,28 @@ typedef struct xmax_camera_stream_options {
 } xmax_camera_stream_options;
 
 /**
+ * Prepares a local video file for preview while the controller is idle.
+ *
+ * Blocks until the first frame is decoded or preparation fails. XmaxSDK derives the output format from
+ * the file and the selected model. Preview holds the first frame without opening a cloud session.
+ * Generation starts playback from the beginning. Disconnecting pauses playback and retains the file.
+ * Close the controller to release the file before replacing it.
+ *
+ * @param[in] realtime The idle realtime controller.
+ * @param[in] file A nonempty UTF-8 path to a local file. The path string is borrowed for this call.
+ * @param[in] loop Pass 1 to repeat the video or 0 to hold the last frame at the end.
+ * @param[in] include_audio Pass 1 to publish file audio or silence if absent, or 0 for video only.
+ * @return XMAX_OK when the preview is ready, XMAX_INVALID_STATE if the controller is busy,
+ *     XMAX_INVALID_ARGUMENT for an invalid path argument or flag, or another negative code on failure.
+ */
+XMAX_API xmax_result XMAX_CALL xmax_realtime_create_local_video_stream(
+    xmax_realtime realtime,
+    const char* file,
+    int32_t loop,
+    int32_t include_audio
+);
+
+/**
  * Starts camera capture without a cloud session. Bind the returned local track to a preview for
  * first-frame readiness. Capture follows the output target before rotation. Pixels are
  * center-cropped, rotated, then mirrored in output orientation. Remote playback volume is retained.

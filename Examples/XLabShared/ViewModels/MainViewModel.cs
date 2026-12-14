@@ -30,7 +30,9 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
     private bool busy;
     private string status = "准备就绪 · 摄像头预览不需要 API Key", error = "", metrics = "等待视频统计";
     private CameraDevice? camera;
-    private string sessionKey = "", sessionCamera = "";
+    private string sessionKey = "", sessionSource = "";
+    private string? videoFile;
+    private bool sessionAudio;
     private RealtimeModel sessionModel;
     private const XmaxEnvironment ServiceEnvironment = XmaxEnvironment.China;
     private RealtimeVideoFormat sessionFormat;
@@ -59,6 +61,17 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
     public string Prompt { get; set; } = "";
     public string ReferenceImage { get; set; } = "";
     public bool Microphone { get; set; }
+    public bool IncludeFileAudio { get; set; } = true;
+    public string? VideoFile
+    {
+        get => videoFile;
+        set
+        {
+            if (!CanEdit || Active || videoFile == value) return;
+            videoFile = value;
+            Changed(); Changed(nameof(StartLabel)); Changed(nameof(LocalTitle)); RefreshCommands();
+        }
+    }
     public bool FaceRestoration { get; set; }
     public CameraDevice? SelectedCamera
     {
@@ -85,8 +98,8 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
         InitializeBeauty(beautyPreferencesPath);
         elapsedTimer = dispatcher.CreateTimer(TimeSpan.FromSeconds(1));
         RefreshCommand = new(() => GuardAsync(RefreshCamerasAsync), () => !Busy);
-        PreviewCommand = new(() => GuardAsync(PreviewAsync), () => !Busy && Cameras.Count > 0);
-        GenerateCommand = new(() => GuardAsync(GenerateAsync), () => !Busy && Cameras.Count > 0);
+        PreviewCommand = new(() => GuardAsync(PreviewAsync), () => !Busy && (VideoFile is not null || Cameras.Count > 0));
+        GenerateCommand = new(() => GuardAsync(GenerateAsync), () => !Busy && (VideoFile is not null || Cameras.Count > 0));
         StopCommand = new(() => GuardAsync(StopAsync), () => session is not null);
         InitializePresentation();
     }
@@ -117,16 +130,19 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
     }
     private async Task EnsureSessionAsync()
     {
-        if (SelectedCamera is null) { RequireCamera(); throw new InvalidOperationException("Select a camera before starting. Choose your physical camera for live video."); }
+        var file = VideoFile;
+        var source = file ?? SelectedCamera?.Id;
+        var audio = file is null ? Microphone : IncludeFileAudio;
+        if (source is null) { RequireCamera(); throw new InvalidOperationException("Select a camera before starting. Choose your physical camera for live video."); }
         if (session is not null && localStream is not null && sessionKey == ApiKey &&
-            sessionCamera == SelectedCamera.Id && sessionFormat == SelectedFormat && sessionModel == SelectedModel)
+            sessionSource == source && sessionAudio == audio && sessionFormat == SelectedFormat && sessionModel == SelectedModel)
             return;
         await StopAsync();
         int current = ++revision;
         using var client = new XmaxClient(new() { ApiKey = ApiKey, Environment = ServiceEnvironment });
         var next = client.CreateRealtimeManager(new() { Model = SelectedModel });
         session = next;
-        sessionKey = ApiKey; sessionCamera = SelectedCamera.Id; sessionFormat = SelectedFormat; sessionModel = SelectedModel;
+        sessionKey = ApiKey; sessionSource = source; sessionAudio = audio; sessionFormat = SelectedFormat; sessionModel = SelectedModel;
         LocalVideo = RemoteVideo = null;
         foreach (var row in TimingRows.Concat(UplinkRows).Concat(UplinkNetworkRows).Concat(DownlinkRows).Concat(DownlinkNetworkRows)) row.Value = "—";
         var previewReady = new TaskCompletionSource<RealtimeState>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -142,7 +158,7 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
         await next.SetLaunchTimingListenerAsync(timing => { if (current == revision) ReceiveLaunchTiming(timing); });
         await next.SetNetworkQualityListenerAsync(quality => { if (current == revision) ReceiveNetworkQuality(quality); });
         RefreshCommands();
-        Status = "正在准备摄像头…";
+        Status = file is null ? "正在准备摄像头…" : "正在读取视频…";
         var preparation = new CancellationTokenSource();
         operationCancellation = preparation;
         var preparationToken = preparation.Token;
@@ -150,21 +166,23 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
         {
             await BindBeautyAsync(next, current);
             preparationToken.ThrowIfCancellationRequested();
-            var cameraStream = await next.CreateLocalCameraStreamAsync(
-                videoFormat: RealtimeCameraRatio.Ratio16x9,
-                camera: RealtimeCamera.Device(SelectedCamera.Id),
-                mirror: true,
-                microphone: Microphone ? RealtimeMicrophone.SystemDefault : RealtimeMicrophone.Disabled
-            );
+            var inputStream = file is not null
+                ? await next.CreateLocalVideoStreamAsync(file, includeAudio: audio)
+                : await next.CreateLocalCameraStreamAsync(
+                    videoFormat: RealtimeCameraRatio.Ratio16x9,
+                    camera: RealtimeCamera.Device(source),
+                    mirror: true,
+                    microphone: audio ? RealtimeMicrophone.SystemDefault : RealtimeMicrophone.Disabled
+                );
             if (current != revision) throw new OperationCanceledException(preparationToken);
-            LocalVideo = cameraStream.VideoTrack;
+            LocalVideo = inputStream.VideoTrack;
             var ready = await previewReady.Task.WaitAsync(preparationToken);
             if (ready.Reason is RealtimeReason.Failure failure) throw failure.Error;
             if (current != revision) throw new OperationCanceledException(preparationToken);
-            localStream = cameraStream;
+            localStream = inputStream;
         }
         catch (Exception failure) when (current != revision)
-        { throw new OperationCanceledException("Camera preparation was stopped.", failure, preparationToken); }
+        { throw new OperationCanceledException("Media preparation was stopped.", failure, preparationToken); }
         catch
         {
             if (current == revision) await StopAsync();

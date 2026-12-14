@@ -51,12 +51,15 @@ class XmaxRealtimeGenerationManager {
      * @param[in] value The conditions for this generation.
      * @param[in] updating Whether to update only the current task's conditions.
      * @param[in] cancel The cooperative cancellation predicate.
+     * @param[in] on_start_sent Runs after a new start succeeds and before waiting for remote frames.
+     *     Updates skip this callback so playback continues on the current timeline.
      */
     void run(
         StreamController& stream,
         const Context& value,
         bool updating,
-        const Cancel& cancel
+        const Cancel& cancel,
+        const std::function<void()>& on_start_sent = {}
     ) {
         if (updating)
             stream.update(
@@ -75,6 +78,8 @@ class XmaxRealtimeGenerationManager {
                 cancel,
                 deadline
             );
+            if (on_start_sent && !cancel())
+                on_start_sent();
             stream.wait_remote(cancel, deadline);
         }
 

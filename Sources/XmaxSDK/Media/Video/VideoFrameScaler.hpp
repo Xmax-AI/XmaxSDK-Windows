@@ -14,12 +14,19 @@
 namespace xmax::detail {
 
 /**
- * Center-crops and resizes source pixels, optionally interleaving I420 chroma.
+ * Copies and resizes the source into an owned frame.
+ *
+ * @param[in] source The pixel planes borrowed for this call.
+ * @param[in] format The target width and height in pixels.
+ * @param[in] normalize_chroma Whether to interleave I420 chroma into NV12.
+ * @param[in] crop_to_fit Whether to crop the center to the target aspect ratio before scaling.
+ *     Pass false to scale the entire source rectangle.
  */
 Frame copy_scaled_video_frame(
     const xmax_video_frame& source,
     xmax_video_format format,
-    bool normalize_chroma
+    bool normalize_chroma,
+    bool crop_to_fit = true
 );
 
 } // namespace xmax::detail

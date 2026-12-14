@@ -31,6 +31,8 @@ xmax_module(xmax_foundation
   Foundation/Logging/XmaxLogger.cpp
   Foundation/RTC/RtcStatsLogger.cpp
   Foundation/Media/Audio/MicrophoneDevices.cpp
+  Foundation/Media/QuickTimeEdit.cpp
+  Foundation/Media/VideoFileReader.cpp
   Foundation/Media/VideoFrame.cpp
   Foundation/Media/FrameConverter.cpp
   Foundation/Media/UploadImage.cpp
@@ -109,6 +111,7 @@ xmax_module(xmax_media
   Media/Audio/MicrophoneCaptureController.cpp
   Media/Audio/WasapiMicrophone.cpp
   Media/External/ExternalVideoController.cpp
+  Media/Video/LocalVideoPlayer.cpp
   Media/Video/VideoFrameScaler.cpp
   Media/Video/VideoPlaneResampler.cpp
   Media/Camera/CameraController.cpp
@@ -229,7 +232,7 @@ if(BUILD_TESTING)
   target_include_directories(xmax_layer_tests PRIVATE "${XMAX_SRC}" "${XMAX_JSON_INCLUDE_DIR}")
   target_link_libraries(xmax_layer_tests PRIVATE xmax_service xmax_stream xmax_media xmax_render)
   add_test(NAME layers COMMAND xmax_layer_tests)
-  foreach(suite IN ITEMS feature storage logging frame_conversion alignment realtime_extensions lifecycle camera_recovery camera_creation video_beauty credit_balance signaling billing_heartbeat realtime_media_flow)
+  foreach(suite IN ITEMS feature storage logging frame_conversion alignment realtime_extensions lifecycle camera_recovery camera_creation local_video video_beauty credit_balance signaling billing_heartbeat realtime_media_flow)
     add_executable(xmax_${suite}_tests ${XMAX_REPO_ROOT}/Tests/XmaxSDKTests/${suite}_tests.cpp)
     target_include_directories(xmax_${suite}_tests PRIVATE "${XMAX_SRC}" "${XMAX_JSON_INCLUDE_DIR}")
     target_link_libraries(xmax_${suite}_tests PRIVATE xmax_core)

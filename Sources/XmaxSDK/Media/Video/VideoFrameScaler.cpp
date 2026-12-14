@@ -71,10 +71,14 @@ void interleave_chroma(Frame& destination) {
 
 } // namespace
 
+/**
+ * Scales the selected source rectangle and preserves the frame timestamp.
+ */
 Frame copy_scaled_video_frame(
     const xmax_video_frame& source,
     xmax_video_format format,
-    bool normalize_chroma
+    bool normalize_chroma,
+    bool crop_to_fit
 ) {
     const bool convert = normalize_chroma && source.pixel_format == XMAX_I420;
     if (!convert && source.width == format.width && source.height == format.height)
@@ -87,13 +91,41 @@ Frame copy_scaled_video_frame(
     destination.height = format.height;
     destination.timestamp_us = source.timestamp_us;
 
-    const auto crop = center_crop(source, format);
-    resize_plane(source, destination, crop, 0, 1, source.pixel_format == XMAX_BGRA ? 4 : 1);
+    const auto crop = crop_to_fit ? center_crop(source, format) : Crop{0, 0, source.width, source.height};
+    resize_plane(
+        source,
+        destination,
+        crop,
+        0,
+        1,
+        source.pixel_format == XMAX_BGRA ? 4 : 1
+    );
     if (source.pixel_format == XMAX_NV12)
-        resize_plane(source, destination, crop, 1, 2, 2);
+        resize_plane(
+            source,
+            destination,
+            crop,
+            1,
+            2,
+            2
+        );
     if (source.pixel_format == XMAX_I420) {
-        resize_plane(source, destination, crop, 1, 2, 1);
-        resize_plane(source, destination, crop, 2, 2, 1);
+        resize_plane(
+            source,
+            destination,
+            crop,
+            1,
+            2,
+            1
+        );
+        resize_plane(
+            source,
+            destination,
+            crop,
+            2,
+            2,
+            1
+        );
         if (convert)
             interleave_chroma(destination);
     }

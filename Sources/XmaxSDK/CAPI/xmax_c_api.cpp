@@ -1145,6 +1145,36 @@ xmax_result XMAX_CALL xmax_realtime_create_local_camera_preview_stream(
 }
 
 /**
+ * Validates the file path and playback flags before preparing the local stream.
+ *
+ * @see xmax_realtime_create_local_video_stream in xmax.h for the public contract.
+ */
+xmax_result XMAX_CALL xmax_realtime_create_local_video_stream(
+    xmax_realtime realtime,
+    const char* file,
+    int32_t loop,
+    int32_t include_audio
+) {
+    return protect(
+        __func__,
+        [&] {
+            handle(realtime);
+            require(
+                file && *file && (loop == 0 || loop == 1) && (include_audio == 0 || include_audio == 1),
+                XMAX_INVALID_ARGUMENT,
+                "Invalid video file or playback options"
+            );
+
+            realtime->session->create_local_video_stream(
+                file,
+                loop != 0,
+                include_audio != 0
+            );
+        }
+    );
+}
+
+/**
  * Binds a camera and its encoder overrides.
  *
  * @see xmax_realtime_create_local_camera_stream_with_encoding in xmax.h for the contract.

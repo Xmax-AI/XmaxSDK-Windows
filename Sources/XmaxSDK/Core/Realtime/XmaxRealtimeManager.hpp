@@ -194,6 +194,22 @@ class XmaxRealtimeManager {
     /** Registers preview attachment so readiness can follow the first usable frame. */
     void complete_camera_preview(uint64_t revision);
 
+    /**
+     * Prepares a file on an idle controller and publishes readiness after binding its first frame.
+     *
+     * @param[in] path The UTF-8 path to the local video file.
+     * @param[in] loop Whether to repeat the file when playback reaches the end.
+     * @param[in] include_audio Whether to publish audio, using silence for a file without an audio track.
+     * @param[in] factory Creates each track decoder on its owning playback thread.
+     * @throws Error If the controller is not idle, startup fails or the operation is cancelled.
+     */
+    void create_local_video_stream(
+        const std::string& path,
+        bool loop,
+        bool include_audio,
+        VideoFileFactory factory = open_video_file
+    );
+
     /** Updates the selected physical microphone without replacing the camera stream. */
     void switch_microphone(std::string device);
 
@@ -373,11 +389,14 @@ class XmaxRealtimeManager {
     }
 
     /**
-     * Acquires the latest local preview frame without blocking, transferring ownership.
+     * Acquires the latest local preview frame, transferring ownership to the caller.
      *
-     * @return A frame that retains its pixels, or an empty object if no new frame is available.
+     * @param[in] revision The expected stream revision, or zero to accept the current stream.
+     * @return An owned frame, or an empty pointer if the revision is stale or no new frame is available.
      */
-    std::shared_ptr<Frame> acquire_local_frame(uint64_t revision = 0);
+    std::shared_ptr<Frame> acquire_local_frame(
+        uint64_t revision = 0
+    );
 
     /** Reads the negotiated format and optional camera metadata for a current stream binding. */
     bool read_video_track(

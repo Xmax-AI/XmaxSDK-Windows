@@ -155,19 +155,25 @@ void XmaxRealtimeManager::publish_camera_ready() {
     }
 }
 
+/**
+ * Converts SDK camera and file previews to BGRA after releasing the media binding lock.
+ * Application-supplied frames retain their processing format.
+ */
 std::shared_ptr<Frame> XmaxRealtimeManager::acquire_local_frame(
     uint64_t revision
 ) {
     std::shared_ptr<Frame> frame;
-    bool camera;
+    bool sdk_owned;
+
     {
         std::lock_guard<std::mutex> lock(media_binding_mutex_);
         if (revision && revision != local_stream_revision())
             return {};
-        camera = media_.camera_active();
+        sdk_owned = media_.sdk_owned();
         frame = render_.acquire_local_frame();
     }
-    if (camera && frame && frame->format != XMAX_BGRA)
+
+    if (sdk_owned && frame && frame->format != XMAX_BGRA)
         return std::make_shared<Frame>(bgra_frame(*frame));
     return frame;
 }

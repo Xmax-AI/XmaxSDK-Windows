@@ -396,5 +396,8 @@ internal static unsafe partial class NativeMethods
     internal static partial int xmax_realtime_get_video_statistics(nint @realtime, int @direction, xmax_video_statistics* @statistics);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int xmax_realtime_create_local_video_stream(nint @realtime, byte* @file, int @loop, int @include_audio);
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int xmax_realtime_create_local_camera_stream_with_options(nint @realtime, xmax_camera_stream_options* @options);
 }

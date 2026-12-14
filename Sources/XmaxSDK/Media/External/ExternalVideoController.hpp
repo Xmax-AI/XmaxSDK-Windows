@@ -88,6 +88,19 @@ class ExternalVideoController {
     );
 
     /**
+     * Submits an already paced file packet without passing it through the external resampler.
+     *
+     * @param[in] packet The borrowed 10 ms mono PCM16 packet, valid until the call returns.
+     * @param[in] binding The player revision, ignored after the input is replaced.
+     * @param[in] deadline The last acceptable delivery time after waiting for video submission.
+     */
+    void push_file_audio(
+        const ExternalAudioPacket& packet,
+        uint64_t binding,
+        Clock::time_point deadline
+    );
+
+    /**
      * Reports whether this source declares external PCM upload.
      */
     bool has_audio() const;

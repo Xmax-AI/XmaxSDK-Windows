@@ -70,6 +70,24 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
     /// <summary>Changes camera dimensions while preserving the current frame rate and encoding options.</summary>
     Task UpdateCameraFormatAsync(RealtimeCameraRatio videoFormat);
 
+    /// <summary>
+    /// Prepares the first frame of a local video file for preview.
+    /// </summary>
+    /// <param name="file">The path to a local video file. XmaxSDK derives the format from the file and model.</param>
+    /// <param name="loop">Whether to repeat playback. When false, the last frame remains visible.</param>
+    /// <param name="includeAudio">Whether to publish file audio or silence if the file has no audio track.</param>
+    /// <returns>A task that completes with the local stream when the first frame is ready.</returns>
+    /// <remarks>
+    /// The controller must be idle. Preview holds the first frame without opening a cloud session.
+    /// Generation starts playback from the beginning. Disconnecting pauses playback and retains the file.
+    /// Call <see cref="CloseAsync"/> to release the file.
+    /// </remarks>
+    Task<RealtimeMediaStream> CreateLocalVideoStreamAsync(
+        string file,
+        bool loop = true,
+        bool includeAudio = true
+    );
+
     /// <summary>Binds an application-owned source without taking ownership of its capture devices.</summary>
     Task<RealtimeMediaStream> CreateExternalVideoStreamAsync(
         IRealtimeExternalVideoSource source, RealtimeVideoFormat? videoFormat = null, CancellationToken cancellationToken = default);
