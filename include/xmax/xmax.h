@@ -875,7 +875,13 @@ enum {
     /**
      * The RTC build supports source-bound external PCM upload.
      */
-    XMAX_CAP_EXTERNAL_AUDIO_INPUT = 1u << 7
+    XMAX_CAP_EXTERNAL_AUDIO_INPUT = 1u << 7,
+
+    /**
+     * Native microphone capture requests Windows acoustic echo cancellation.
+     * This reports SDK support, not whether a particular audio endpoint enables the effect.
+     */
+    XMAX_CAP_MICROPHONE_AEC = 1u << 8
 };
 
 /**

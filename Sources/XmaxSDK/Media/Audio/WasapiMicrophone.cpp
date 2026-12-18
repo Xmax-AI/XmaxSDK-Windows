@@ -10,7 +10,8 @@
 
 #include "Media/Audio/WasapiMicrophone.hpp"
 #ifdef _WIN32
-#include "Foundation/Media/Audio/WindowsRecordingEndpoint.hpp"
+#include "Foundation/Logging/XmaxLogger.hpp"
+#include "Media/Audio/WindowsMicrophoneEffects.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -96,7 +97,15 @@ void check_read(HRESULT status, const char* operation) {
 
 class CaptureSession {
   public:
-    explicit CaptureSession(const std::string& device) : audio_(open_recording_endpoint(device)) {
+    static std::unique_ptr<CaptureSession> open(const std::string& device) {
+        return microphone::open_with_fallback([&](bool communications) {
+            return std::make_unique<CaptureSession>(device, communications);
+        });
+    }
+
+    CaptureSession(const std::string& device, bool communications) : audio_(open_recording_endpoint(device)) {
+        if (communications)
+            microphone::request_communications(*audio_.Get());
         WAVEFORMATEX format{};
         format.wFormatTag = WAVE_FORMAT_PCM;
         format.nChannels = 1;
@@ -112,7 +121,20 @@ class CaptureSession {
         UINT32 buffer_frames = 0;
         check_microphone(audio_->GetBufferSize(&buffer_frames), "Read microphone buffer size");
         samples_.resize(buffer_frames);
+        // Leave the render reference to Windows. The meeting audio may come from another app.
+        const auto echo = microphone::configure_stream(*audio_.Get(), communications);
         check_microphone(audio_->Start(), "Start microphone capture");
+        XmaxLogger::write(LogCategory::Media, XMAX_LOG_INFO, [&](auto language) {
+            const char* state = "unknown";
+            switch (echo) {
+                case microphone::EchoState::On: state = "on"; break;
+                case microphone::EchoState::Off: state = "off"; break;
+                case microphone::EchoState::NotReported: state = "not-reported"; break;
+                case microphone::EchoState::Unknown: break;
+            }
+            return XmaxLogger::localized(language, "麦克风采集", "Microphone capture") +
+                " mode=" + (communications ? "communications" : "default") + " AEC=" + state;
+        });
     }
 
     ~CaptureSession() { audio_->Stop(); }
@@ -176,7 +198,7 @@ WasapiMicrophone::WasapiMicrophone(const std::string& device, Packet packet, Lev
             CaptureApartment apartment;
             const bool follows_default = device.empty();
             auto selected = follows_default ? default_recording_endpoint_id() : device;
-            auto session = std::make_unique<CaptureSession>(selected);
+            auto session = CaptureSession::open(selected);
             auto route_check = Clock::now() + std::chrono::milliseconds(500);
             const auto suspend = [&](const Error& error) {
                 if (session && active_ && failure)
@@ -210,7 +232,7 @@ WasapiMicrophone::WasapiMicrophone(const std::string& device, Packet packet, Lev
                     }
                 }
                 if (!session) {
-                    try { session = std::make_unique<CaptureSession>(selected); }
+                    try { session = CaptureSession::open(selected); }
                     catch (const Error&) { continue; }
                 }
                 try { session->drain(active_, stopping_, packet, level); }

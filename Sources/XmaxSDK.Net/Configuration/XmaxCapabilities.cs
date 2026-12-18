@@ -55,5 +55,11 @@ public enum XmaxCapabilities : ulong
     /// <summary>
     /// Source-bound external PCM upload is available.
     /// </summary>
-    ExternalAudioInput = 128
+    ExternalAudioInput = 128,
+
+    /// <summary>
+    /// Microphone capture requests Windows acoustic echo cancellation.
+    /// The active effect depends on the selected recording device and driver.
+    /// </summary>
+    MicrophoneAec = 256
 }

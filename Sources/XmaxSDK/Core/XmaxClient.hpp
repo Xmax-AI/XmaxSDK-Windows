@@ -121,6 +121,9 @@ class XmaxClient {
     uint64_t capabilities() const {
         return (rtc_available() ? XMAX_CAP_RTC | XMAX_CAP_REMOTE_MEDIA_OUTPUT | XMAX_CAP_EXTERNAL_AUDIO_INPUT : 0) |
                (camera_available() ? XMAX_CAP_CAMERA : 0) |
+#ifdef _WIN32
+               XMAX_CAP_MICROPHONE_AEC |
+#endif
                (native_window_available() ? XMAX_CAP_NATIVE_WINDOW : 0) | XMAX_CAP_STORAGE |
                XMAX_CAP_TRAJECTORY;
     }

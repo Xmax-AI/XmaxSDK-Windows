@@ -16,6 +16,8 @@
 #include <windows.h>
 #include <xmax/xmax.h>
 #include "Media/Audio/MicrophoneCaptureController.hpp"
+#include "Media/Audio/WindowsMicrophoneEffects.hpp"
+#include "Foundation/Logging/XmaxLogger.hpp"
 #include <atomic>
 #include <cmath>
 #include <thread>
@@ -24,10 +26,84 @@
         if (!(value))                                                                                        \
             throw std::runtime_error(#value);                                                                \
     } while (0)
+
+// Exercise stream negotiation without a sound device or a Windows 11 runtime.
+static void verify_microphone_effects() {
+    using namespace xmax::detail;
+    using namespace xmax::detail::microphone;
+    int attempts = 0;
+    CHECK(open_with_fallback([&](bool communications) {
+        ++attempts;
+        return communications;
+    }));
+    CHECK(attempts == 1);
+    attempts = 0;
+    CHECK(!open_with_fallback([&](bool communications) {
+        ++attempts;
+        if (communications)
+            throw Error(XMAX_MEDIA_ERROR, "Unsupported communications mode");
+        return communications;
+    }));
+    CHECK(attempts == 2);
+    attempts = 0;
+    try {
+        open_with_fallback([&](bool) {
+            ++attempts;
+            throw Error(XMAX_MICROPHONE_PERMISSION_DENIED, "Denied");
+        });
+        CHECK(false);
+    } catch (const Error& error) {
+        CHECK(error.code == XMAX_MICROPHONE_PERMISSION_DENIED && attempts == 1);
+    }
+
+#if defined(__IAudioEffectsManager_INTERFACE_DEFINED__)
+    struct Effects {
+        AUDIO_EFFECT echo{};
+        bool unavailable = false, reject = false;
+        int writes = 0;
+
+        HRESULT GetAudioEffects(AUDIO_EFFECT** list, UINT32* count) {
+            if (unavailable)
+                return E_NOINTERFACE;
+            *list = static_cast<AUDIO_EFFECT*>(CoTaskMemAlloc(2 * sizeof(AUDIO_EFFECT)));
+            if (!*list)
+                return E_OUTOFMEMORY;
+            *count = 2;
+            (*list)[0] = {};
+            (*list)[0].canSetState = TRUE;
+            (*list)[1] = echo;
+            return S_OK;
+        }
+
+        HRESULT SetAudioEffectState(GUID id, AUDIO_EFFECT_STATE state) {
+            ++writes;
+            if (reject || !IsEqualGUID(id, AUDIO_EFFECT_TYPE_ACOUSTIC_ECHO_CANCELLATION))
+                return E_ACCESSDENIED;
+            echo.state = state;
+            return S_OK;
+        }
+    } effects;
+    CHECK(configure_echo(effects, true) == EchoState::NotReported);
+    effects.echo.id = AUDIO_EFFECT_TYPE_ACOUSTIC_ECHO_CANCELLATION;
+    effects.echo.state = AUDIO_EFFECT_STATE_OFF;
+    CHECK(configure_echo(effects, true) == EchoState::Off);
+    effects.echo.canSetState = TRUE;
+    CHECK(configure_echo(effects, false) == EchoState::Off && effects.writes == 0);
+    effects.reject = true;
+    CHECK(configure_echo(effects, true) == EchoState::Off && effects.writes == 1);
+    effects.reject = false;
+    CHECK(configure_echo(effects, true) == EchoState::On && effects.writes == 2);
+    CHECK(configure_echo(effects, true) == EchoState::On && effects.writes == 2);
+    effects.unavailable = true;
+    CHECK(configure_echo(effects, true) == EchoState::Unknown && effects.writes == 2);
+#endif
+}
+
 static int verify_microphone_capture() {
     using namespace xmax::detail;
     using namespace std::chrono_literals;
 
+    XmaxLogger::configure(XMAX_LOG_BUSINESS, XMAX_LOG_ENGLISH);
     std::atomic<int> packets{0}, levels{0}, resets{0};
     std::atomic<bool> valid{true};
     int64_t previous = -1;
@@ -58,6 +134,11 @@ static int verify_microphone_capture() {
         while ((packets < 20 || levels < 2) && resets == 0 && Clock::now() < deadline)
             std::this_thread::sleep_for(10ms);
     }
+    xmax_log_record record{};
+    while (XmaxLogger::poll(record)) {
+        if (std::string(record.message).find(" AEC=") != std::string::npos)
+            std::cout << record.message << '\n';
+    }
     CHECK(valid && resets == 1 && packets >= 20 && levels >= 2);
     const int stopped = packets;
     std::this_thread::sleep_for(30ms);
@@ -73,10 +154,15 @@ int main(int argc, char** argv) {
     xmax_frame frame = nullptr;
     HWND window = nullptr;
     try {
+        verify_microphone_effects();
         if (argc == 2 && std::string(argv[1]) == "--microphone")
             return verify_microphone_capture();
         xmax_client_config config{sizeof(config), XMAX_ABI_VERSION, "", nullptr, 15000};
         CHECK(xmax_client_create(&config, &client) == XMAX_OK);
+        xmax_capabilities caps{};
+        caps.struct_size = sizeof(caps);
+        CHECK(xmax_client_get_capabilities(client, &caps) == XMAX_OK);
+        CHECK(caps.abi_version == XMAX_ABI_VERSION && (caps.flags & XMAX_CAP_MICROPHONE_AEC));
         CHECK(xmax_client_list_cameras(client, &cameras) == XMAX_OK);
         CHECK(xmax_realtime_create(client, &realtime) == XMAX_OK);
         xmax_client_destroy(client);
