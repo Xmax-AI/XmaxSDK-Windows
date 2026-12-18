@@ -29,12 +29,14 @@ public sealed partial class MainWindow
         previewFooter.TextAlignment = TextAlignment.Center;
         var branding = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         branding.Children.Add(brand); branding.Children.Add(previewBadge); header.Children.Add(branding);
-        foreach (var button in new[] { cameraButton, modelButton, keyButton }) homeControls.Children.Add(button);
+        foreach (var button in new[] { cameraButton, modelButton, providerButton, keyButton }) homeControls.Children.Add(button);
         header.Children.Add(homeControls); header.Children.Add(sessionControls);
         foreach (var element in new UIElement[] { sessionModelLabel, statisticsButton, beautyButton, volumeButton, elapsed, recordButton, stopButton }) sessionControls.Children.Add(element);
         AutomationProperties.SetName(cameraButton, "Select Camera"); AutomationProperties.SetName(keyButton, "API Key");
         AutomationProperties.SetName(StartButton, "Start Camera"); AutomationProperties.SetName(statisticsButton, "Show / hide statistics"); AutomationProperties.SetName(volumeButton, "Remote volume");
         ToolTipService.SetToolTip(statisticsButton, "Show / hide statistics"); ToolTipService.SetToolTip(volumeButton, "Remote volume"); ToolTipService.SetToolTip(keyButton, "API Key");
+        AutomationProperties.SetName(providerButton, "RTC provider");
+        providerButton.Click += (_, _) => OpenProviders();
         cameraButton.Click += (_, _) => OpenCameras(); modelButton.Click += (_, _) => OpenModels(); keyButton.Click += (_, _) => OpenKey();
         statisticsButton.Click += (_, _) => Model.StatisticsVisible = !Model.StatisticsVisible;
         beautyButton.Click += (_, _) => Model.BeautyEnabled = !Model.BeautyEnabled;

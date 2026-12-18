@@ -95,6 +95,24 @@ public sealed partial class MainWindow
         {
             ArrangePage();
             var originalLayout = (landingStage.Width, landingStage.Height, localPanel.Height, remotePanel.Height);
+            if (Model.HasProviderChoice && Model.SelectedProvider is { } originalProvider)
+            {
+                foreach (var provider in Model.Providers)
+                {
+                    OpenProviders();
+                    var list = (StackPanel)((Border)popups.Single().Child).Child;
+                    Check(list.Children.Count == Model.Providers.Count, "Missing RTC provider option.");
+                    var option = list.Children.OfType<Button>().Single(button =>
+                        Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) == MainViewModel.ProviderName(provider));
+                    await UntilAsync(() => option.IsLoaded);
+                    var peer = FrameworkElementAutomationPeer.CreatePeerForElement(option)!;
+                    ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+                    await UntilAsync(() => Model.SelectedProvider == provider && popups.Count == 0);
+                    Check(providerButton.Text == Model.ProviderDisplayName && Model.SelectedModel == original &&
+                        Model.Session is null, "RTC selection changed model or started a session.");
+                }
+                Model.SelectedProvider = originalProvider;
+            }
             foreach (RealtimeModel model in MainViewModel.Models.Reverse())
             {
                 OpenModels();

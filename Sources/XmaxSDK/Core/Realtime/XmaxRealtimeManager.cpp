@@ -570,7 +570,7 @@ void XmaxRealtimeManager::connect_impl(
     timing_.finish_session();
     timing_.begin_join();
 
-    RtcCallbacks callbacks;
+    RtcEventListener callbacks;
     callbacks.published = [this, epoch, publication = timing_.publication()] {
         if (lifecycle_.epoch() != epoch)
             return;

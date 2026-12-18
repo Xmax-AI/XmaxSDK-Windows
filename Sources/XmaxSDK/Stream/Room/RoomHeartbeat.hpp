@@ -31,7 +31,7 @@ class RoomHeartbeat {
      */
     void start(
         RoomMessageSender& sender,
-        std::shared_ptr<Rtc> rtc,
+        std::shared_ptr<RtcManaging> rtc,
         json message,
         std::chrono::milliseconds interval
     );

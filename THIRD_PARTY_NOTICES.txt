@@ -5,6 +5,7 @@
 - **Qt 6.8.3** — example only; dynamically linked, supplied by the developer's Qt installation. Preserve Qt and its bundled multimedia/image-format notices when packaging the example.
 - **Agora Native Windows SDK 4.6.2** — optional RTC and generated-result ClearVision beauty dependency; obtained from the download URL locked in `Configurations/Release/dependencies.json`. Preserve the upstream SDK notices. SDK archive SHA-256: `44d0caabc2b5232b0416df63845d88e45de45681b9d32d99617dbd41ba8e6523`.
 - **Agora ClearVision** — local result beauty runs in the SDK-owned `Xmax.VideoBeautyWorker.exe`, using the same Agora 4.6.2 runtime. Low-level headers are supplied by the build environment and are not vendored. Preserve the upstream SDK and extension redistribution terms and notices.
+- **Tencent Cloud TRTC 13.6.0.18753** and **Volcengine RTC 3.60.108.2700** — optional Windows x64 transports. The release dependency lock records archive hashes. Preserve the upstream SDK notices and redistribution terms.
 - **System platform APIs** — WinHTTP, BCrypt, Media Foundation and GDI on Windows; libcurl, CommonCrypto and AVFoundation for the macOS development build.
 
 The Xmax wordmark and preset catalog originate from the user-supplied macOS XmaxSDK project. Reference image URLs remain the same as that project's catalog.

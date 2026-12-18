@@ -9,6 +9,7 @@
 //
 
 #pragma once
+#include "Foundation/RTC/RtcProvider.hpp"
 #include "Foundation/Json.hpp"
 
 namespace xmax::detail {
@@ -24,6 +25,7 @@ namespace xmax::detail {
  */
 std::vector<std::string> encode_message(
     const std::string& message,
-    const std::string& event_id
+    const std::string& event_id,
+    RtcProvider provider = RtcProvider::agora
 );
 } // namespace xmax::detail

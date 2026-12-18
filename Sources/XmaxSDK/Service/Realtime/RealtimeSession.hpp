@@ -9,7 +9,7 @@
 //
 
 #pragma once
-#include "Foundation/RTC/Connection.hpp"
+#include "Service/Realtime/RealtimeSessionConnection.hpp"
 
 namespace xmax::detail {
 
@@ -26,7 +26,7 @@ struct RealtimeSession {
     /**
      * The RTC connection information allocated by the session.
      */
-    Connection room;
+    RtcSessionConnection room;
 
     /**
      * The optional assigned model instance identifier used for HTTP command relay.

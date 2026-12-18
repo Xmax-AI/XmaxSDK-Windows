@@ -157,14 +157,24 @@ class client : public detail::owner<xmax_client, xmax_client_destroy> {
     realtime create_realtime(
         const RealtimeConfiguration& config
     ) const {
-        return create_realtime(model_identifier(config.model), config.is_adaptive_quality_enabled);
+        return create_realtime(model_identifier(config.model), config.provider, config.is_adaptive_quality_enabled);
     }
 
     /** Request a server model ID, using X2.1 capabilities locally for unrecognized IDs. */
     realtime create_realtime(const std::string& model, bool is_adaptive_quality_enabled = true) const {
+        return create_realtime(model, std::nullopt, is_adaptive_quality_enabled);
+    }
+
+    /** Selects an RTC transport for a server model ID. */
+    realtime create_realtime(
+        const std::string& model,
+        std::optional<RtcProvider> provider,
+        bool is_adaptive_quality_enabled = true
+    ) const {
         if (model.find('\0') != std::string::npos)
             throw error(XMAX_INVALID_ARGUMENT, "Model ID cannot contain NUL");
-        const xmax_realtime_options options{sizeof(options), model.c_str(), is_adaptive_quality_enabled};
+        const xmax_realtime_options options{sizeof(options), model.c_str(), is_adaptive_quality_enabled,
+                                             provider ? provider_identifier(*provider) : nullptr};
         xmax_realtime value = nullptr;
         check(xmax_realtime_create_with_options(
             get(),

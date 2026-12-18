@@ -57,15 +57,15 @@ struct Camera final : CameraCapture {
 
 struct AudioRtc final : FakeRtc {
     bool fail_audio_update = false;
-    void audio_publication(bool enabled) override {
+    void publish_local_audio(bool enabled) override {
         require(!fail_audio_update, XMAX_RTC_ERROR, "PCM publication update failed");
-        FakeRtc::audio_publication(enabled);
+        FakeRtc::publish_local_audio(enabled);
     }
 };
 
 void unpublished_before_first_frame() {
     struct UnpublishingRtc final : FakeRtc {
-        void wait_remote(const Cancel&, Clock::time_point) override { callbacks.video_unpublished(); }
+        void subscribe_remote_video(const Cancel&, Clock::time_point) override { callbacks.video_unpublished(); }
     };
     auto http = std::make_shared<FakeHttp>();
     auto rtc = std::make_shared<UnpublishingRtc>();

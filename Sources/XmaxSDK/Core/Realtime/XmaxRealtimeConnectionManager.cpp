@@ -34,7 +34,7 @@ void XmaxRealtimeConnectionManager::join(
     StreamController& stream,
     xmax_video_format format,
     bool publish_audio,
-    RtcCallbacks callbacks,
+    RtcEventListener callbacks,
     const Cancel& cancel,
     xmax_video_format canvas
 ) {
@@ -48,6 +48,7 @@ void XmaxRealtimeConnectionManager::join(
             );
         }
     );
+    callbacks.credentials_required = service_.bind_credentials(stream.credential_updater());
     stream.join(
         service_.active().room,
         format,

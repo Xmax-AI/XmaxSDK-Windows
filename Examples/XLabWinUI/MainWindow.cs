@@ -58,6 +58,7 @@ public sealed partial class MainWindow : Window
     private readonly Pill previewBadge = new() { Text = "UI Preview · camera off", Accent = true, Margin = new(16, 0, 0, 0), IsHitTestVisible = false };
     internal readonly Pill StartButton = new() { Text = "Start Camera", Glyph = "camera", Primary = true, Height = 52, FontSize = 16, HorizontalAlignment = HorizontalAlignment.Center };
     private readonly Pill cameraButton = new() { Text = "Select Camera", Glyph = "camera", MaxWidth = 218, FontSize = 12 };
+    private readonly Pill providerButton = new() { Glyph = "chevron", TrailingGlyph = true, Padding = new(16, 0, 12, 0), ContentSpacing = 6 };
     private readonly Pill modelButton = new() { Text = "X2.1", Glyph = "chevron", TrailingGlyph = true, Padding = new(18, 0, 12, 0), ContentSpacing = 6 };
     private readonly Pill sessionModelLabel = new() { Passive = true, IsHitTestVisible = false };
     private readonly Pill keyButton = new() { Glyph = "key", LabelVerticalOffset = 2.75 };
@@ -151,9 +152,11 @@ public sealed partial class MainWindow : Window
         previewBadge.Visibility = previewFooter.Visibility = Model.IsPreview ? Visibility.Visible : Visibility.Collapsed;
         cameraButton.Visibility = Model.IsPreview ? Visibility.Collapsed : Visibility.Visible;
         cameraButton.Text = System.IO.Path.GetFileName(Model.VideoFile) ?? Model.SelectedCamera?.Name ?? "Select Camera";
+        providerButton.Text = Model.ProviderDisplayName;
+        providerButton.Visibility = Model.HasProviderChoice ? Visibility.Visible : Visibility.Collapsed;
         modelButton.Text = sessionModelLabel.Text = Model.ModelDisplayName;
         keyButton.Text = Model.KeyLabel;
-        cameraButton.IsEnabled = modelButton.IsEnabled = keyButton.IsEnabled = StartButton.IsEnabled = Model.CanEdit && !closing && !Model.HasRecordingToSave && !Model.IsFinishingRecording;
+        cameraButton.IsEnabled = providerButton.IsEnabled = modelButton.IsEnabled = keyButton.IsEnabled = StartButton.IsEnabled = Model.CanEdit && !closing && !Model.HasRecordingToSave && !Model.IsFinishingRecording;
         recordButton.Text = Model.RecordLabel;
         recordButton.Glyph = "record";
         recordButton.Accent = Model.IsRecording;

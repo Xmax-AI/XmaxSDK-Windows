@@ -48,7 +48,7 @@ public partial class MainWindow : Window
     }
     internal void DismissPopups()
     {
-        foreach (var popup in new[] { CameraPopup, ModelPopup, KeyPopup, VolumePopup, WechatPopup }) popup.IsOpen = false;
+        foreach (var popup in new[] { CameraPopup, ModelPopup, ProviderPopup, KeyPopup, VolumePopup, WechatPopup }) popup.IsOpen = false;
     }
     internal (double Width, double PageWidth, double HeaderWidth, double StageWidth, double StageHeight) LayoutMetrics =>
         (Root.ActualWidth, Page.ActualWidth, Header.ActualWidth, LandingStage.ActualWidth, LandingStage.ActualHeight);
@@ -96,6 +96,19 @@ public partial class MainWindow : Window
                 }
             }
             CameraPopup.IsOpen = false;
+            if (Model.HasProviderChoice && Model.SelectedProvider is { } originalProvider)
+            {
+                foreach (var provider in Model.Providers)
+                {
+                    ProviderClicked(ProviderButton, new RoutedEventArgs());
+                    var item = ProviderOptions.Children.OfType<Button>().Single(button => Equals(button.Tag, provider));
+                    item.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if (ProviderPopup.IsOpen || Model.SelectedProvider != provider || Model.SelectedModel != originalModel ||
+                        ProviderButton.Text != Model.ProviderDisplayName || Model.Session is not null)
+                        throw new InvalidOperationException("RTC selection must only update the selected provider.");
+                }
+                Model.SelectedProvider = originalProvider;
+            }
             ModelClicked(ModelButton, new RoutedEventArgs());
             await Task.Delay(180);
             if (!string.IsNullOrEmpty(output)) SaveElementScreenshot((FrameworkElement)ModelPopup.Child, System.IO.Path.Combine(output, "model-menu.png"));
@@ -189,7 +202,7 @@ public partial class MainWindow : Window
         Model.ApiKeyRequired += () => { KeyPopup.IsOpen = true; };
         Model.CameraRequired += () => { CameraPopup.IsOpen = true; };
         Model.PropertyChanged += ModelChanged;
-        foreach (var popup in new[] { CameraPopup, ModelPopup, KeyPopup, VolumePopup })
+        foreach (var popup in new[] { CameraPopup, ModelPopup, ProviderPopup, KeyPopup, VolumePopup })
         {
             popup.Placement = PlacementMode.Custom;
             popup.CustomPopupPlacementCallback = (size, target, _) =>
@@ -309,25 +322,39 @@ public partial class MainWindow : Window
     private void CameraClicked(object sender, RoutedEventArgs e) => CameraPopup.IsOpen = !CameraPopup.IsOpen;
     private void ModelClicked(object sender, RoutedEventArgs e)
     {
-        ModelOptions.Children.Clear();
-        foreach (RealtimeModel model in MainViewModel.Models)
+        FillChoices(ModelOptions, MainViewModel.Models, Model.SelectedModel, model => model.DisplayName, ModelSelected);
+        ModelPopup.IsOpen = !ModelPopup.IsOpen;
+    }
+    private void ProviderClicked(object sender, RoutedEventArgs e)
+    {
+        if (Model.SelectedProvider is not { } current) return;
+        FillChoices(ProviderOptions, Model.Providers, current, MainViewModel.ProviderName, (button, _) =>
         {
-            bool selected = Model.SelectedModel == model;
+            if (button is Button { Tag: RtcProvider provider }) Model.SelectedProvider = provider;
+            ProviderPopup.IsOpen = false;
+        });
+        ProviderPopup.IsOpen = !ProviderPopup.IsOpen;
+    }
+    private void FillChoices<T>(StackPanel list, IReadOnlyList<T> choices, T current, Func<T, string> label, RoutedEventHandler select) where T : struct
+    {
+        list.Children.Clear();
+        foreach (var choice in choices)
+        {
+            bool selected = current.Equals(choice);
             var row = new Grid();
             row.ColumnDefinitions.Add(new()); row.ColumnDefinitions.Add(new() { Width = new(22) });
             var color = (Brush)new BrushConverter().ConvertFromString(selected ? "#2F46E2" : "#111318")!;
-            row.Children.Add(new TextBlock { Text = XmaxClient.GetModelInfo(model).DisplayName, VerticalAlignment = VerticalAlignment.Center, Foreground = color });
+            row.Children.Add(new TextBlock { Text = label(choice), VerticalAlignment = VerticalAlignment.Center, Foreground = color });
             if (selected)
             {
                 var check = new TextBlock { Text = "✓", FontFamily = new("Segoe UI Symbol"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Foreground = color };
                 Grid.SetColumn(check, 1); row.Children.Add(check);
             }
-            var option = new Button { Style = (Style)FindResource("LinkButton"), Height = 36, Tag = model, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            var option = new Button { Style = (Style)FindResource("LinkButton"), Height = 36, Tag = choice, HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 Content = new Border { Background = (Brush)new BrushConverter().ConvertFromString(selected ? "#EEF1FF" : "#00FFFFFF")!, CornerRadius = new(8), Width = 240, Height = 36, Padding = new(10, 0, 10, 0), Child = row } };
-            option.Click += ModelSelected;
-            ModelOptions.Children.Add(option);
+            option.Click += select;
+            list.Children.Add(option);
         }
-        ModelPopup.IsOpen = !ModelPopup.IsOpen;
     }
     private void KeyClicked(object sender, RoutedEventArgs e) => KeyPopup.IsOpen = !KeyPopup.IsOpen;
     private void VolumeClicked(object sender, RoutedEventArgs e) => VolumePopup.IsOpen = !VolumePopup.IsOpen;

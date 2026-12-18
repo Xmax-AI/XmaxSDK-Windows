@@ -10,6 +10,7 @@
 
 #include "Service/Realtime/RealtimeSessionService.hpp"
 #include "Foundation/Text/Utf8.hpp"
+#include <cctype>
 
 namespace xmax::detail {
 
@@ -42,7 +43,9 @@ static std::string field(
  * @return A session record with its server identifier and validated RTC information.
  */
 RealtimeSession parse_connection(
-    const json& payload
+    const json& payload,
+    RtcProvider provider,
+    bool explicitly_requested
 ) {
     RealtimeSession c;
     c.id = field(
@@ -75,28 +78,39 @@ RealtimeSession parse_connection(
         XMAX_SESSION_ERROR,
         "Invalid RTC connection payload"
     );
-    c.room.app_id = field(
-        extra,
-        "rtc_app_id"
-    );
-    require(c.room.app_id == realtime_rtc_app_id, XMAX_SESSION_ERROR, "Session RTC app does not match the SDK configuration");
-    c.room.room = field(
-        extra,
-        "room_id"
-    );
-    c.room.user = field(
-        extra,
-        "rtc_user_id"
-    );
-    c.room.token = field(
-        extra,
-        "room_token"
-    );
-    c.room.bot = field(
-        extra,
-        "rtc_bot_id"
-    );
-
+    const auto optional = [](const json& object, const char* key) {
+        const auto value = object.find(key);
+        return value != object.end() && value->is_string()
+                   ? std::string(trim_utf8_whitespace(value->get_ref<const std::string&>()))
+                   : std::string{};
+    };
+    auto returned = optional(extra, "provider");
+    if (explicitly_requested && !returned.empty()) {
+        std::transform(returned.begin(), returned.end(), returned.begin(),
+                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        require(returned == provider_identifier(provider), XMAX_SESSION_ERROR, "Session RTC provider mismatch");
+    }
+    const auto status = optional(payload, "status");
+    require(status.empty() || status == "ACTIVE", XMAX_SESSION_ERROR, "Session is no longer active");
+    c.room.app_id = field(extra, "rtc_app_id");
+    c.room.room = field(extra, "room_id");
+    c.room.bot = optional(extra, provider == RtcProvider::vertc ? "bot_name" : "rtc_bot_id");
+    if (provider == RtcProvider::vertc) {
+        c.room.user = optional(extra, "user_id");
+        if (c.room.user.empty())
+            c.room.user = field(payload, "userUid");
+        c.room.credentials = VeRtcCredentials{field(extra, "room_token")};
+    } else {
+        c.room.user = field(extra, "rtc_user_id");
+        if (provider == RtcProvider::trtc) {
+            c.room.credentials = TrtcCredentials{field(extra, "user_sig"),
+                                                  field(extra, "private_map_key_with_string_room_id")};
+        } else {
+            require(c.room.app_id == realtime_rtc_app_id, XMAX_SESSION_ERROR,
+                    "Session RTC app does not match the SDK configuration");
+            c.room.credentials = AgoraCredentials{field(extra, "room_token")};
+        }
+    }
     return c;
 }
 
@@ -118,7 +132,9 @@ const RealtimeSession& RealtimeSessionService::create(
     );
 
     const auto& config = api_->config();
-    const json body{{"model", config.requested_model_id.empty() ? config.model : config.requested_model_id}};
+    json body{{"model", config.server_model()}};
+    if (config.requested_provider)
+        body["provider"] = provider_identifier(*config.requested_provider);
     const auto payload = api_->request(
         "POST",
         "/session",
@@ -131,8 +147,9 @@ const RealtimeSession& RealtimeSessionService::create(
     if (payload.contains("sessionUid") && payload["sessionUid"].is_string())
         session_.id = trim_utf8_whitespace(payload["sessionUid"].get_ref<const std::string&>());
 
-    session_ = parse_connection(payload);
-
+    session_ = parse_connection(payload, config.provider(), config.requested_provider.has_value());
+    refresh_ = std::make_shared<RealtimeSessionHeartbeat::Refresh>();
+    update_ = {};
     return session_;
 }
 
@@ -150,13 +167,15 @@ void RealtimeSessionService::heartbeat(
         XMAX_INVALID_STATE,
         "No server session is allocated"
     );
-    RealtimeSessionHeartbeat::request(
+    const auto payload = RealtimeSessionHeartbeat::request(
         *api_,
         session_.id,
         cancel,
         first_grace_seconds,
         heartbeat_observer()
     );
+    if (update_ && !cancel())
+        update_(payload, false);
 }
 
 RealtimeSessionService::~RealtimeSessionService() {
@@ -181,8 +200,44 @@ void RealtimeSessionService::start_heartbeat(
         first_grace_seconds,
         interval,
         std::move(failure),
-        heartbeat_observer()
+        heartbeat_observer(), refresh_, update_
     );
+}
+
+std::function<void()> RealtimeSessionService::bind_credentials(std::function<void(const RtcRoomJoinConfiguration&)> apply) {
+    update_ = [apply = std::move(apply), current = session_.room](const json& payload, bool forced) mutable {
+        auto extra = payload.value("modelExtra", json(nullptr));
+        if (extra.is_string())
+            extra = json::parse(extra.get_ref<const std::string&>(), nullptr, false);
+        if (extra.is_null() && !forced)
+            return;
+        if (extra.is_null())
+            extra = json::object();
+        require(extra.is_object(), XMAX_SESSION_ERROR, "Invalid heartbeat RTC credentials");
+        const bool ve = current.provider() == RtcProvider::vertc;
+        const auto unchanged = [&](const char* key, const std::string& expected) {
+            if (extra.contains(key))
+                require(field(extra, key) == expected, XMAX_SESSION_ERROR, "Heartbeat RTC binding changed");
+        };
+        unchanged("rtc_app_id", current.app_id);
+        unchanged("room_id", current.room);
+        unchanged(ve ? "user_id" : "rtc_user_id", current.user);
+        unchanged(ve ? "bot_name" : "rtc_bot_id", current.bot);
+        if (current.provider() == RtcProvider::trtc)
+            return;
+        const auto token = extra.contains("room_token") ? field(extra, "room_token") : current.room_token();
+        if (!forced && token == current.room_token())
+            return;
+        if (ve)
+            current.credentials = VeRtcCredentials{token};
+        else
+            current.credentials = AgoraCredentials{token};
+        apply(current);
+    };
+    return [weak = std::weak_ptr<RealtimeSessionHeartbeat::Refresh>(refresh_)] {
+        if (auto refresh = weak.lock())
+            refresh->request();
+    };
 }
 
 void RealtimeSessionService::heartbeat_listener(HeartbeatListener listener) {

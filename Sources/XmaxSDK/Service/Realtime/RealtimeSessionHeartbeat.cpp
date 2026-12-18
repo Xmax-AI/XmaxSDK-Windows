@@ -19,7 +19,9 @@ RealtimeSessionHeartbeat::RealtimeSessionHeartbeat(
     int64_t first_grace_seconds,
     std::chrono::milliseconds interval,
     std::function<void(Error)> failure,
-    std::function<void()> on_send
+    std::function<void()> on_send,
+    std::shared_ptr<Refresh> refresh,
+    std::function<void(const json&, bool)> update
 )
     : api_(std::move(api)),
       session_id_(std::move(session_id)),
@@ -27,6 +29,8 @@ RealtimeSessionHeartbeat::RealtimeSessionHeartbeat(
       interval_(interval),
       failure_(std::move(failure)),
       on_send_(std::move(on_send)),
+      refresh_(std::move(refresh)),
+      update_(std::move(update)),
       worker_([this] { run(); }) {
 }
 
@@ -36,8 +40,9 @@ RealtimeSessionHeartbeat::~RealtimeSessionHeartbeat() {
 }
 
 void RealtimeSessionHeartbeat::cancel() {
+    std::lock_guard<std::mutex> lock(refresh_->mutex);
     cancelled_ = true;
-    wake_.notify_all();
+    refresh_->wake.notify_all();
 }
 
 void RealtimeSessionHeartbeat::run() {
@@ -45,13 +50,20 @@ void RealtimeSessionHeartbeat::run() {
     std::optional<int64_t> grace = first_grace_seconds_;
     while (!cancelled()) {
         try {
-            request(
+            bool forced;
+            {
+                std::lock_guard<std::mutex> lock(refresh_->mutex);
+                forced = std::exchange(refresh_->pending, false);
+            }
+            auto payload = request(
                 *api_,
                 session_id_,
                 cancelled,
                 grace,
                 on_send_
             );
+            if (update_ && !cancelled())
+                update_(payload, forced);
         } catch (const Error& error) {
             report_failure(error);
             return;
@@ -70,12 +82,8 @@ void RealtimeSessionHeartbeat::run() {
         }
 
         grace.reset();
-        std::unique_lock<std::mutex> lock(wait_mutex_);
-        wake_.wait_for(
-            lock,
-            interval_,
-            cancelled
-        );
+        std::unique_lock<std::mutex> lock(refresh_->mutex);
+        refresh_->wake.wait_for(lock, interval_, [&] { return cancelled() || refresh_->pending; });
     }
 }
 
@@ -86,7 +94,7 @@ void RealtimeSessionHeartbeat::report_failure(
         failure_(std::move(error));
 }
 
-void RealtimeSessionHeartbeat::request(
+json RealtimeSessionHeartbeat::request(
     const ApiService& api,
     const std::string& session_id,
     const Cancel& cancelled,
@@ -114,11 +122,11 @@ void RealtimeSessionHeartbeat::request(
         return field != value.end() && field->is_string()
             ? trim_utf8_whitespace(field->get_ref<const std::string&>()) : std::string_view{};
     };
-    require(!text("sessionUid").empty(), XMAX_SESSION_ERROR, "Invalid session response");
+    require(text("sessionUid") == session_id, XMAX_SESSION_ERROR, "Invalid session response");
 
     const auto status = text("status");
     if (status.empty() || status == "ACTIVE")
-        return;
+        return value;
     const auto reason = text("closeReason");
     throw Error(
         XMAX_SESSION_ERROR,

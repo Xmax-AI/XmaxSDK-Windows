@@ -24,6 +24,7 @@
 #include "RealtimeQualityLevel.hpp"
 #include "RealtimeCameraRatio.hpp"
 #include "XmaxConfiguration.hpp"
+#include "RtcProvider.hpp"
 #include "RealtimeConfiguration.hpp"
 #include "error.hpp"
 #include "logger.hpp"

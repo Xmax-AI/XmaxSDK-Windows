@@ -9,6 +9,7 @@
 //
 
 #pragma once
+#include "Foundation/RTC/RtcProvider.hpp"
 #include "Service/Realtime/RealtimeModel.hpp"
 
 namespace xmax::detail {
@@ -40,6 +41,19 @@ struct Config {
 
     /** Exact server ID when it differs from the locally supported model. */
     std::string requested_model_id{};
+
+    /** Explicit transport selection, omitted from session creation when unset. */
+    std::optional<RtcProvider> requested_provider{};
+
+    /** Returns the model identifier used in requests and quality history. */
+    const std::string& server_model() const {
+        return requested_model_id.empty() ? model : requested_model_id;
+    }
+
+    /** Resolves the transport once per controller, independently of server response fields. */
+    RtcProvider provider() const {
+        return requested_provider.value_or(server_model() == "x2.0" ? RtcProvider::vertc : RtcProvider::agora);
+    }
 
     /** Keep the server ID separate from the model used for local media sizing. */
     void select_model(const std::string& id) {

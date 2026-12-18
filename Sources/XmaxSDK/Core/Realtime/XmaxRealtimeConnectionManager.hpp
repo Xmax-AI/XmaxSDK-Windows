@@ -67,7 +67,7 @@ class XmaxRealtimeConnectionManager {
         StreamController& stream,
         xmax_video_format format,
         bool publish_audio,
-        RtcCallbacks callbacks,
+        RtcEventListener callbacks,
         const Cancel& cancel,
         xmax_video_format canvas
     );

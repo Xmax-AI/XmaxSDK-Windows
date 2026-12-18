@@ -14,23 +14,22 @@
 namespace xmax::detail {
 
 RoomController::RoomController(
-    RtcFactory factory,
     std::chrono::milliseconds heartbeat_interval
 )
-    : factory_(std::move(factory)), heartbeat_interval_(heartbeat_interval) {
+    : heartbeat_interval_(heartbeat_interval) {
 }
 
 RoomController::~RoomController() {
     leave();
 }
 
-void RoomController::allocate() {
+void RoomController::bind(std::shared_ptr<RtcManaging> rtc) {
     require(
         !rtc_,
         XMAX_INVALID_STATE,
         "An RTC backend is already allocated"
     );
-    rtc_ = factory_();
+    rtc_ = std::move(rtc);
     require(
         bool(rtc_),
         XMAX_UNSUPPORTED,
@@ -39,10 +38,10 @@ void RoomController::allocate() {
 }
 
 void RoomController::join(
-    const Connection& value,
+    const RtcSessionConnection& value,
     VideoEncodingConfiguration encoding,
     bool publish_audio,
-    RtcCallbacks callbacks,
+    RtcEventListener callbacks,
     const Cancel& cancel
 ) {
     require(
@@ -53,7 +52,7 @@ void RoomController::join(
 
     connection = value;
     commands_ = std::make_shared<RoomCommandController>(
-        [this, weak = std::weak_ptr<Rtc>(rtc_)](const json& message, Cancel cancelled) {
+        [this, weak = std::weak_ptr<RtcManaging>(rtc_)](const json& message, Cancel cancelled) {
             auto rtc = weak.lock();
             require(
                 bool(rtc),
@@ -81,7 +80,7 @@ void RoomController::join(
     };
 
     try {
-        rtc_->join(
+        rtc_->join_room(
             value,
             encoding,
             publish_audio,
@@ -95,10 +94,6 @@ void RoomController::join(
         );
 
         joined_ = true;
-        std::atomic_store(
-            &media_rtc_,
-            rtc_
-        );
         heartbeat_.start(sender_, rtc_, room_event("heartbeat", value), heartbeat_interval_);
     } catch (...) {
         leave();
@@ -108,15 +103,11 @@ void RoomController::join(
 
 void RoomController::leave() noexcept {
     heartbeat_.stop();
-    std::atomic_store(
-        &media_rtc_,
-        std::shared_ptr<Rtc>{}
-    );
     if (commands_)
         commands_->close();
     sender_.reset();
     if (rtc_) {
-        rtc_->leave();
+        rtc_->leave_room();
         rtc_.reset();
     }
     joined_ = false;

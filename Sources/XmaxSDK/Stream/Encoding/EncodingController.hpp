@@ -11,7 +11,7 @@
 #pragma once
 #include "Stream/Encoding/EncodingBitratePolicy.hpp"
 #include "Stream/Quality/QualityController.hpp"
-#include "Foundation/RTC/RtcPlatform.hpp"
+#include "Foundation/RTC/RtcManaging.hpp"
 
 namespace xmax::detail {
 
@@ -24,9 +24,17 @@ class EncodingController {
 
     explicit EncodingController(uint32_t minimum_pixels) : minimum_pixels_(minimum_pixels) {}
 
+    /** Selects the transport-specific adaptation policy before configuring the uplink. */
+    void provider(RtcProvider provider) { provider_ = provider; }
+
     /** Resolves the selected model's uplink dimensions and frame rate for a quality level. */
     xmax_video_format format(xmax_video_format baseline, int level) const {
-        return quality_format(baseline, level, false, minimum_pixels_);
+        auto value = quality_format(baseline, level, false, minimum_pixels_);
+        if (provider_ == RtcProvider::trtc) {
+            value.width = baseline.width;
+            value.height = baseline.height;
+        }
+        return value;
     }
 
     /**
@@ -42,7 +50,7 @@ class EncodingController {
         int level
     ) const {
         const auto resolved = format(baseline, level);
-        const auto budget = bitrate(resolved);
+        const auto budget = bitrate(provider_ == RtcProvider::trtc ? baseline : resolved);
         const int maximum = value_.maximum_bitrate_kbps == 0
                                 ? budget.second
                                 : value_.maximum_bitrate_kbps;
@@ -68,14 +76,14 @@ class EncodingController {
         xmax_encoding_config value,
         xmax_video_format baseline,
         int level,
-        Rtc* rtc
+        RtcManaging* rtc
     ) {
         validate(value);
         const auto previous = value_;
         value_ = value;
         try {
             if (rtc)
-                rtc->configure_encoding(resolve(baseline, level));
+                rtc->configure_video_encoding(resolve(baseline, level));
         } catch (...) {
             value_ = previous;
             throw;
@@ -123,7 +131,7 @@ class EncodingController {
         bool enabled,
         xmax_video_format baseline,
         int level,
-        Rtc* rtc
+        RtcManaging* rtc
     ) {
         if (mirrored_ == enabled)
             return;
@@ -131,7 +139,7 @@ class EncodingController {
         mirrored_ = enabled;
         try {
             if (rtc)
-                rtc->configure_encoding(resolve(
+                rtc->configure_video_encoding(resolve(
                     baseline,
                     level
                 ));
@@ -142,6 +150,9 @@ class EncodingController {
     }
 
   private:
+    /** TRTC retains its initial dimensions and bitrate during adaptation. */
+    RtcProvider provider_ = RtcProvider::agora;
+
 
     const uint32_t minimum_pixels_;
 

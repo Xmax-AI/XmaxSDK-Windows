@@ -88,12 +88,15 @@ class XmaxClient {
      */
     std::unique_ptr<XmaxRealtimeManager> create_realtime(
         const std::string& model = "",
-        bool adaptive_quality = true
+        bool adaptive_quality = true,
+        std::optional<RtcProvider> provider = {}
     ) const {
         auto api = api_;
-        if (!model.empty() && model != api_->config().model) {
+        if (provider || (!model.empty() && model != api_->config().server_model())) {
             auto config = api_->config();
-            config.select_model(model);
+            if (!model.empty())
+                config.select_model(model);
+            config.requested_provider = provider;
             api = std::make_shared<ApiService>(
                 std::move(config),
                 api_->transport()

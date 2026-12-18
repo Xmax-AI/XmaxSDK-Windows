@@ -27,7 +27,7 @@ RoomMessageSender::~RoomMessageSender() {
 }
 
 std::shared_future<void> RoomMessageSender::enqueue(
-    std::shared_ptr<Rtc> rtc,
+    std::shared_ptr<RtcManaging> rtc,
     const json& message,
     Cancel cancelled
 ) {
@@ -35,7 +35,8 @@ std::shared_future<void> RoomMessageSender::enqueue(
     value->rtc = std::move(rtc);
     value->packets = encode_message(
         message.dump(),
-        random_id()
+        random_id(),
+        value->rtc->provider()
     );
     value->cancelled = std::move(cancelled);
     auto result = value->completion.get_future().share();
@@ -108,7 +109,14 @@ void RoomMessageSender::transmit(
             "RTC message cancelled"
         );
     };
+    // TRTC shares its 30 messages / 16 KiB per second quota with SEI.
+    // VeRTC transports an entire message in one packet, including messages larger than 29 KB.
+    const auto provider = value.rtc->provider();
+    const size_t packet_limit = provider == RtcProvider::trtc ? 30 : 58;
+    const size_t byte_limit = provider == RtcProvider::vertc ? 65536 :
+                              provider == RtcProvider::trtc ? 16000 : 29000;
     for (const auto& packet : value.packets) {
+        require(packet.size() <= byte_limit, XMAX_INVALID_ARGUMENT, "RTC packet exceeds its send budget");
         for (;;) {
             ensure_current();
             const auto now = Clock::now();
@@ -117,13 +125,13 @@ void RoomMessageSender::transmit(
             size_t bytes = 0;
             for (const auto& entry : sent_)
                 bytes += entry.second;
-            if (sent_.size() < 58 && bytes + packet.size() <= 29000)
+            if (sent_.size() < packet_limit && bytes + packet.size() <= byte_limit)
                 break;
             std::unique_lock<std::mutex> lock(mutex_);
             wake_.wait_for(lock, std::chrono::milliseconds(5));
         }
         ensure_current();
-        value.rtc->send(packet);
+        value.rtc->send_room_message(packet);
         sent_.emplace_back(Clock::now(), packet.size());
     }
 }

@@ -26,7 +26,7 @@ static void protocol() {
     CHECK(c.base_url().find("22duck") != std::string::npos);
     auto http = std::make_shared<FakeHttp>();
     ApiService api(c, http);
-    Connection room{"a", "r", "u", "t", "b"};
+    RtcSessionConnection room{"a", "r", "u", "t", "b"};
     auto value = generation_event("start", room, "task", {1920, 1080, 30}, "角色\"\\\n", "https://ref", true);
     CHECK(value["runtime"]["platform"] == "windows");
     CHECK(value["uid"] == value["session_uid"]);
@@ -48,7 +48,7 @@ static void protocol() {
                {"rtc_user_id", u8"\u3000u\u200b"}, {"room_token", "\tt"}, {"rtc_bot_id", "b\r"}};
     const auto parsed = parse_connection({{"sessionUid", " id "}, {"modelExtra", extra.dump()}});
     CHECK(parsed.id == "id" && parsed.room.app_id == realtime_rtc_app_id && parsed.room.room == "r" &&
-          parsed.room.user == "u" && parsed.room.token == "t" && parsed.room.bot == "b");
+          parsed.room.user == "u" && parsed.room.room_token() == "t" && parsed.room.bot == "b");
     extra["rtc_app_id"] = "different-app";
     expect_error(XMAX_SESSION_ERROR, [&] { parse_connection({{"sessionUid", "id"}, {"modelExtra", extra}}); });
     extra["rtc_app_id"] = realtime_rtc_app_id;
@@ -156,7 +156,7 @@ static void malformed_and_unavailable() {
     auto unused = std::make_shared<FakeHttp>();
     XmaxRealtimeManager missing(std::make_shared<ApiService>(c, unused), [] {
         throw Error(XMAX_UNSUPPORTED, "No RTC");
-        return std::shared_ptr<Rtc>{};
+        return std::shared_ptr<RtcManaging>{};
     });
     missing.prepare({1920, 1024, 30});
     expect_error(XMAX_UNSUPPORTED, [&] { missing.start("p", "", false, false); });

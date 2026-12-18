@@ -189,6 +189,7 @@ int main(void) {
     printf("offsetof xmax_realtime_options struct_size %zu\n", offsetof(xmax_realtime_options, struct_size));
     printf("offsetof xmax_realtime_options model %zu\n", offsetof(xmax_realtime_options, model));
     printf("offsetof xmax_realtime_options adaptive_quality_enabled %zu\n", offsetof(xmax_realtime_options, adaptive_quality_enabled));
+    printf("offsetof xmax_realtime_options provider %zu\n", offsetof(xmax_realtime_options, provider));
     printf("sizeof xmax_media_time %zu\n", sizeof(xmax_media_time));
     printf("offsetof xmax_media_time value %zu\n", offsetof(xmax_media_time, value));
     printf("offsetof xmax_media_time timescale %zu\n", offsetof(xmax_media_time, timescale));

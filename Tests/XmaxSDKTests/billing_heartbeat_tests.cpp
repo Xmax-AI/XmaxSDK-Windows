@@ -84,7 +84,7 @@ struct ReadyRtc : FakeRtc {
     std::atomic<bool> waiting{false}, result{false};
     std::atomic<bool> fail{false};
 
-    void wait_remote(const Cancel& cancelled, Clock::time_point) override {
+    void subscribe_remote_video(const Cancel& cancelled, Clock::time_point) override {
         waiting = true;
         while (!result && !cancelled()) {
             std::this_thread::sleep_for(1ms);
@@ -191,11 +191,11 @@ static void closure_reason_preserved() {
 struct BlockingLeave : FakeRtc {
     std::atomic<bool> leaving{false}, released{false};
 
-    void leave() noexcept override {
+    void leave_room() noexcept override {
         leaving = true;
         while (!released)
             std::this_thread::sleep_for(1ms);
-        FakeRtc::leave();
+        FakeRtc::leave_room();
     }
 };
 

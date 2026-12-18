@@ -9,6 +9,7 @@
 //
 
 #pragma once
+#include "Service/Realtime/RealtimeSessionConnection.hpp"
 #include "Stream/Quality/QualityController.hpp"
 #include "Stream/Quality/QualityHistory.hpp"
 #include "Stream/Room/RoomEvent.hpp"
@@ -35,7 +36,7 @@ class StreamController {
         std::chrono::milliseconds heartbeat_interval = std::chrono::seconds(10),
         uint32_t uplink_minimum_pixels = default_uplink_minimum_pixels
     )
-        : room_(std::move(factory), heartbeat_interval),
+        : factory_(std::move(factory)), room_(heartbeat_interval),
           history_(std::move(history)),
           encoding_(uplink_minimum_pixels) {
     }
@@ -50,6 +51,14 @@ class StreamController {
      */
     void allocate();
 
+    /** Binds token renewal to one transport without extending its lifetime across reconnects. */
+    std::function<void(const RtcRoomJoinConfiguration&)> credential_updater() const {
+        return [weak = std::weak_ptr<RtcManaging>(rtc_)](const auto& credentials) {
+            if (auto rtc = weak.lock())
+                rtc->update_credentials(credentials);
+        };
+    }
+
     /**
      * Joins the room with input encoding, audio policy, and lifecycle-protected callbacks.
      *
@@ -63,10 +72,10 @@ class StreamController {
      * @param[in] generation_format The generation canvas; zero dimensions select the input format.
      */
     void join(
-        const Connection& connection,
+        const RtcSessionConnection& connection,
         xmax_video_format format,
         bool publish_audio,
-        RtcCallbacks callbacks,
+        RtcEventListener callbacks,
         const Cancel& cancel,
         xmax_video_format generation_format = {}
     );
@@ -153,7 +162,7 @@ class StreamController {
     /** Changes custom PCM publication without changing the active media source. */
     void audio_publication(bool enabled) {
         if (room_.joined())
-            room_.backend()->audio_publication(enabled);
+            rtc_->publish_local_audio(enabled);
     }
 
     /**
@@ -164,7 +173,8 @@ class StreamController {
     void push_audio(
         const ExternalAudioPacket& frame
     ) {
-        room_.push_audio(frame);
+        if (auto rtc = std::atomic_load(&media_rtc_))
+            rtc->push_external_audio_frame(frame);
     }
 
     /**
@@ -223,7 +233,7 @@ class StreamController {
             enabled,
             format_,
             quality_.up.level,
-            room_.joined() ? room_.backend() : nullptr
+            room_.joined() ? rtc_.get() : nullptr
         );
     }
 
@@ -248,7 +258,7 @@ class StreamController {
         bool enabled
     ) {
         if (room_.joined())
-            room_.backend()->observe_remote_media(enabled);
+            rtc_->observe_remote_media(enabled);
         remote_media_enabled_ = enabled;
     }
 
@@ -338,6 +348,15 @@ class StreamController {
     /**
      * The room lifecycle, publication entry point, and throttled signaling channel.
      */
+    RtcFactory factory_;
+
+    /** Shared transport for the active connection, accessed on the lifecycle thread. */
+    std::shared_ptr<RtcManaging> rtc_;
+
+    /** Published only while input delivery is enabled. */
+    std::shared_ptr<RtcManaging> media_rtc_;
+
+    /** Session signaling and room membership. */
     RoomController room_;
 
     /**
@@ -363,7 +382,7 @@ class StreamController {
     /**
      * The allocated playback adapter, detached before room leave starts draining native callbacks.
      */
-    std::shared_ptr<Rtc> playback_rtc_;
+    std::shared_ptr<RtcManaging> playback_rtc_;
 
     /**
      * The uplink and downlink quality policies and adaptation setting.

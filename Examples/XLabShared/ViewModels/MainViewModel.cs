@@ -34,6 +34,28 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
     private string? videoFile;
     private bool sessionAudio;
     private RealtimeModel sessionModel;
+    private RtcProvider? sessionProvider;
+    private RtcProvider? selectedProvider;
+    public IReadOnlyList<RtcProvider> Providers => SelectedModel.SupportedRtcProviders;
+    public RtcProvider? SelectedProvider
+    {
+        get => selectedProvider;
+        set
+        {
+            if (!CanEdit || Active || value is not { } provider || selectedProvider == value || !Providers.Contains(provider)) return;
+            selectedProvider = provider;
+            Changed(); Changed(nameof(ProviderDisplayName));
+        }
+    }
+    public static string ProviderName(RtcProvider provider) => provider switch
+    {
+        RtcProvider.VeRtc => "VeRTC",
+        RtcProvider.Trtc => "TRTC",
+        RtcProvider.Agora => "Agora",
+        _ => throw new ArgumentOutOfRangeException(nameof(provider))
+    };
+    public string ProviderDisplayName => SelectedProvider is { } value ? ProviderName(value) : "RTC";
+    public bool HasProviderChoice => Providers.Count > 1;
     private const XmaxEnvironment ServiceEnvironment = XmaxEnvironment.China;
     private RealtimeVideoFormat sessionFormat;
     private RealtimeVideoTrack? local, remote;
@@ -51,6 +73,7 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
             var displayName = value.DisplayName;
             selectedModel = value;
             modelDisplayName = displayName;
+            Changed(nameof(Providers)); Changed(nameof(HasProviderChoice));
             Changed(nameof(SelectedFormat));
             Changed(); Changed(nameof(ModelDisplayName));
         }
@@ -94,6 +117,9 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
     public MainViewModel(IUiDispatcher dispatcher, IThumbnailLoader thumbnails, string? beautyPreferencesPath = null)
     {
         this.dispatcher = dispatcher;
+        var providers = Providers;
+        if (providers.Count > 0)
+            selectedProvider = providers.Contains(RtcProvider.VeRtc) ? RtcProvider.VeRtc : providers[0];
         this.thumbnails = thumbnails;
         InitializeBeauty(beautyPreferencesPath);
         elapsedTimer = dispatcher.CreateTimer(TimeSpan.FromSeconds(1));
@@ -135,14 +161,14 @@ internal sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisp
         var audio = file is null ? Microphone : IncludeFileAudio;
         if (source is null) { RequireCamera(); throw new InvalidOperationException("Select a camera before starting. Choose your physical camera for live video."); }
         if (session is not null && localStream is not null && sessionKey == ApiKey &&
-            sessionSource == source && sessionAudio == audio && sessionFormat == SelectedFormat && sessionModel == SelectedModel)
+            sessionSource == source && sessionAudio == audio && sessionFormat == SelectedFormat && sessionModel == SelectedModel && sessionProvider == SelectedProvider)
             return;
         await StopAsync();
         int current = ++revision;
         using var client = new XmaxClient(new() { ApiKey = ApiKey, Environment = ServiceEnvironment });
-        var next = client.CreateRealtimeManager(new() { Model = SelectedModel });
+        var next = client.CreateRealtimeManager(new RealtimeConfiguration(SelectedModel, SelectedProvider));
         session = next;
-        sessionKey = ApiKey; sessionSource = source; sessionAudio = audio; sessionFormat = SelectedFormat; sessionModel = SelectedModel;
+        sessionKey = ApiKey; sessionSource = source; sessionAudio = audio; sessionFormat = SelectedFormat; sessionModel = SelectedModel; sessionProvider = SelectedProvider;
         LocalVideo = RemoteVideo = null;
         foreach (var row in TimingRows.Concat(UplinkRows).Concat(UplinkNetworkRows).Concat(DownlinkRows).Concat(DownlinkNetworkRows)) row.Value = "—";
         var previewReady = new TaskCompletionSource<RealtimeState>(TaskCreationOptions.RunContinuationsAsynchronously);

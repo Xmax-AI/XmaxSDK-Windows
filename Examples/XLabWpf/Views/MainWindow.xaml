@@ -27,6 +27,7 @@
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="{Binding Active, Converter={StaticResource HiddenWhenTrue}}">
             <c:Pill x:Name="CameraButton" Style="{StaticResource CameraPicker}" Text="{Binding SelectedCamera.Name, TargetNullValue=Select Camera}" ToolTip="{Binding SelectedCamera.Name}" AutomationProperties.Name="Select Camera" IsEnabled="{Binding CanEdit}" IsEnabledChanged="CameraEnabledChanged" Click="CameraClicked" Visibility="{Binding IsPreview, Converter={StaticResource HiddenWhenTrue}}"/>
             <c:Pill x:Name="ModelButton" Text="{Binding ModelDisplayName}" Glyph="chevron" TrailingGlyph="True" Margin="12,0,0,0" IsEnabled="{Binding CanEdit}" Click="ModelClicked"/>
+            <c:Pill x:Name="ProviderButton" Text="{Binding ProviderDisplayName}" Glyph="chevron" TrailingGlyph="True" Margin="12,0,0,0" IsEnabled="{Binding CanEdit}" Visibility="{Binding HasProviderChoice, Converter={StaticResource Visible}}" Click="ProviderClicked"/>
             <c:Pill x:Name="KeyButton" Text="{Binding KeyLabel}" LabelVerticalOffset="4" Glyph="key" ToolTip="API Key" AutomationProperties.Name="API Key" Margin="12,0,0,0" IsEnabled="{Binding CanEdit}" Click="KeyClicked"/>
           </StackPanel>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="{Binding Active, Converter={StaticResource Visible}}">
@@ -178,6 +179,11 @@
     <Popup x:Name="ModelPopup" PlacementTarget="{Binding ElementName=ModelButton}">
       <Border Style="{StaticResource PopupSurface}" Width="256" Padding="7">
         <StackPanel x:Name="ModelOptions"/>
+      </Border>
+    </Popup>
+    <Popup x:Name="ProviderPopup" PlacementTarget="{Binding ElementName=ProviderButton}">
+      <Border Style="{StaticResource PopupSurface}" Width="256" Padding="7">
+        <StackPanel x:Name="ProviderOptions"/>
       </Border>
     </Popup>
     <Popup x:Name="KeyPopup" PlacementTarget="{Binding ElementName=KeyButton}" Opened="KeyOpened">

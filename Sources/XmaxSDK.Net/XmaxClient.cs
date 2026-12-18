@@ -80,6 +80,17 @@ public sealed partial class XmaxClient : IDisposable
         { DefaultFrameRate = info.default_frame_rate };
     }
 
+    /// <summary>Lists installed RTC adapters for a built-in or custom model ID, with the default first.</summary>
+    public static IReadOnlyList<RtcProvider> GetSupportedRtcProviders(string model)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        if (model.Contains('\0')) throw new ArgumentException("Model ID cannot contain NUL.", nameof(model));
+        RtcProvider[] ordered = RtcProviders.Default(model) == RtcProvider.VeRtc
+            ? [RtcProvider.VeRtc, RtcProvider.Agora, RtcProvider.Trtc]
+            : [RtcProvider.Agora, RtcProvider.Trtc, RtcProvider.VeRtc];
+        return Array.AsReadOnly(Array.FindAll(ordered, RtcProviders.Available));
+    }
+
     /// <summary>Creates an independent realtime controller and captures the current UI context.</summary>
     /// <param name="configuration">The model and adaptive-quality settings; null selects the defaults.</param>
     /// <returns>A controller that your app must release with DisposeAsync.</returns>
@@ -99,8 +110,10 @@ public sealed partial class XmaxClient : IDisposable
         configuration ??= new();
         using var lease = handle.Borrow();
         using var model = new Utf8(configuration.RequestedModelId);
+        using var provider = new Utf8(configuration.RequestedProvider is { } selected
+            ? RtcProviders.Identifier(selected) : null);
         var options = new xmax_realtime_options { struct_size = (uint)sizeof(xmax_realtime_options),
-            model = model.Pointer, adaptive_quality_enabled = configuration.IsAdaptiveQualityEnabled ? 1 : 0 };
+            model = model.Pointer, provider = provider.Pointer, adaptive_quality_enabled = configuration.IsAdaptiveQualityEnabled ? 1 : 0 };
         nint value = 0;
         NativeError.Check(NativeMethods.xmax_realtime_create_with_options(lease.Value, &options, &value));
         var realtime = new NativeHandle(value, HandleKind.Realtime);

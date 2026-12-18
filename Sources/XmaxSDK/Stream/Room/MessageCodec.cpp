@@ -23,7 +23,8 @@ namespace xmax::detail {
  */
 std::vector<std::string> encode_message(
     const std::string& message,
-    const std::string& id
+    const std::string& id,
+    RtcProvider provider
 ) {
     require(
         !message.empty() && message.size() <= 262144,
@@ -33,6 +34,10 @@ std::vector<std::string> encode_message(
     // Parse JSON before fragmentation to validate complete UTF-8 input.
     (void)json::parse(message);
 
+    if (provider == RtcProvider::vertc) {
+        require(message.size() <= 64 * 1024, XMAX_INVALID_ARGUMENT, "VeRTC message exceeds 64 KiB");
+        return {message};
+    }
     if (message.size() <= 800)
         return {message};
 
@@ -74,7 +79,7 @@ std::vector<std::string> encode_message(
     for (size_t i = 0; i < chunks.size(); ++i)
         packets.push_back(
             json{
-                {"event", "__agora_chunk__"},
+                {"event", provider == RtcProvider::trtc ? "__trtc_chunk__" : "__agora_chunk__"},
                 {"eventId", id},
                 {"index", i},
                 {"count", chunks.size()},

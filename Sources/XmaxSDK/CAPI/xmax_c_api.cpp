@@ -350,6 +350,16 @@ xmax_result XMAX_CALL xmax_realtime_create_with_config(
     );
 }
 
+/** Queries adapter availability without creating a session or loading an engine. */
+int32_t XMAX_CALL xmax_rtc_provider_available(const char* provider) {
+    try {
+        const auto selected = parse_provider(provider);
+        return selected && rtc_available(*selected) ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
 /**
  * Creates a realtime controller with an initial quality-adaptation policy.
  *
@@ -370,7 +380,12 @@ xmax_result XMAX_CALL xmax_realtime_create_with_options(
         __func__,
         [&] {
             handle(client);
-            sized(options);
+            // The ABI v2 prefix ends immediately before the optional provider pointer.
+            require(options && options->struct_size >= offsetof(xmax_realtime_options, provider),
+                    XMAX_INVALID_ARGUMENT, "Missing or incompatible realtime options");
+            const auto provider = parse_provider(
+                options->struct_size >= sizeof(*options) ? options->provider : nullptr);
+            require(!provider || rtc_available(*provider), XMAX_UNSUPPORTED, "RTC provider is not included in this SDK");
             handle(out_realtime);
             require(
                 options->adaptive_quality_enabled == 0 || options->adaptive_quality_enabled == 1,
@@ -382,7 +397,8 @@ xmax_result XMAX_CALL xmax_realtime_create_with_options(
             *out_realtime = new xmax_realtime_impl(
                 client->client.create_realtime(
                     model,
-                    options->adaptive_quality_enabled != 0
+                    options->adaptive_quality_enabled != 0,
+                    provider
                 )
             );
         }

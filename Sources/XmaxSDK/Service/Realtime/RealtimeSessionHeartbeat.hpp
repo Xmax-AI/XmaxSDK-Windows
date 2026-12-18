@@ -24,6 +24,23 @@ namespace xmax::detail {
 class RealtimeSessionHeartbeat {
 
   public:
+    /** Session-scoped wakeup shared with native token expiry callbacks. */
+    struct Refresh {
+        /** Serializes expiry with the worker wait. */
+        std::mutex mutex;
+        /** Wakes on expiry or cancellation. */
+        std::condition_variable wake;
+        /** Coalesces concurrent expiry notifications. */
+        bool pending = false;
+
+        /** Advances the next heartbeat without starting a second request. */
+        void request() {
+            std::lock_guard<std::mutex> lock(mutex);
+            pending = true;
+            wake.notify_one();
+        }
+    };
+
 
     /**
      * Starts an immediate heartbeat and subsequent periodic requests for a validated session.
@@ -42,7 +59,9 @@ class RealtimeSessionHeartbeat {
         int64_t first_grace_seconds,
         std::chrono::milliseconds interval,
         std::function<void(Error)> failure,
-        std::function<void()> on_send
+        std::function<void()> on_send,
+        std::shared_ptr<Refresh> refresh = std::make_shared<Refresh>(),
+        std::function<void(const json&, bool)> update = {}
     );
 
     /**
@@ -64,7 +83,7 @@ class RealtimeSessionHeartbeat {
      * @param[in] grace The first request's startup duration; absence omits the request body.
      * @param[in] on_send The optional observer invoked when transport starts the request.
      */
-    static void request(
+    static json request(
         const ApiService& api,
         const std::string& session_id,
         const Cancel& cancelled,
@@ -107,15 +126,11 @@ class RealtimeSessionHeartbeat {
      */
     std::atomic<bool> cancelled_{false};
 
-    /**
-     * Protects the interruptible periodic wait.
-     */
-    std::mutex wait_mutex_;
+    /** Bound only to the current connection. */
+    std::shared_ptr<Refresh> refresh_;
 
-    /**
-     * Wakes the worker when its session is cancelled.
-     */
-    std::condition_variable wake_;
+    /** Receives validated heartbeat metadata and whether a renewal was requested. */
+    std::function<void(const json&, bool)> update_;
 
     /**
      * The thread drained by destruction before its request state is released.

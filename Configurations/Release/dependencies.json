@@ -21,5 +21,15 @@
       "url": "https://raw.githubusercontent.com/nlohmann/json/v3.11.3/LICENSE.MIT",
       "sha256": "86b998c792894ccb911a1cb7994f7a9652894e7a094c0b5e45be2f553f45cf14"
     }
+  },
+  "trtc": {
+    "version": "13.6.0.18753",
+    "url": "https://liteav.sdk.qcloud.com/download/latest/v1/TXLiteAVSDK_TRTC_Win_latest.zip",
+    "sha256": "6f9567116be892a107c3d7c3031693f0da85d9e0355468596cf5c076ae36a6de"
+  },
+  "vertc": {
+    "version": "3.60.108.2700",
+    "url": "https://p9-arcosite.byteimg.com/tos-cn-i-goo7wpa0wc/4fe6b7668a274b25b2568bc19a2e3bf8~tplv-goo7wpa0wc-raw.image",
+    "sha256": "e55051d95ebefdde5b00d83974a07021d8b7f6b13616bfdfea657d9fa0549204"
   }
 }

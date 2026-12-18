@@ -28,9 +28,11 @@ struct SdkHandles {
     xmax::realtime realtime;
     std::shared_ptr<const xmax::realtime_media_stream> local_stream;
     std::shared_ptr<const xmax::realtime_media_stream> remote_stream;
-    xmax_result create_realtime() {
+    xmax_result create_realtime(const char* model = nullptr, const char* provider = nullptr) {
         xmax_realtime controller = nullptr;
-        const auto result = xmax_realtime_create(client, &controller);
+        const xmax_realtime_options options{sizeof(options), model, 1, provider};
+        const auto result = model ? xmax_realtime_create_with_options(client, &options, &controller)
+                                  : xmax_realtime_create(client, &controller);
         if (result == XMAX_OK) realtime = xmax::realtime(controller);
         return result;
     }
@@ -53,6 +55,9 @@ class XLabController final : public QObject {
     Q_PROPERTY(QString apiKey READ apiKey WRITE setApiKey NOTIFY changed)
     Q_PROPERTY(QString model READ model WRITE setModel NOTIFY changed)
     Q_PROPERTY(QString modelDisplayName READ modelDisplayName NOTIFY changed)
+    Q_PROPERTY(QString provider READ provider WRITE setProvider NOTIFY changed)
+    Q_PROPERTY(QString providerDisplayName READ providerDisplayName NOTIFY changed)
+    Q_PROPERTY(QVariantList providers READ providers NOTIFY changed)
     Q_PROPERTY(QVariantList models READ models CONSTANT)
     Q_PROPERTY(bool microphone MEMBER microphone NOTIFY changed)
     Q_PROPERTY(bool active MEMBER active NOTIFY changed)
@@ -91,6 +96,10 @@ class XLabController final : public QObject {
     QString modelDisplayName() const { return QString::fromUtf8(xmax::model_capabilities(model_).display_name); }
     QVariantList models() const;
     void setModel(const QString&);
+    QString provider() const { return provider_; }
+    QString providerDisplayName() const;
+    QVariantList providers() const;
+    void setProvider(const QString&);
 
     /// @brief Return SDK camera identities and names without opening a capture device.
     QVariantList cameras() const {
@@ -190,6 +199,7 @@ class XLabController final : public QObject {
     bool close_emitted_ = false;
     void checkCloseReady();
     QString key_, mode_ = "charx";
+    QString provider_;
     xmax::RealtimeModel model_ = xmax::RealtimeConfiguration{}.model;
     float volume_ = 0;
     bool volume_updating_ = false, volume_ready_ = false;

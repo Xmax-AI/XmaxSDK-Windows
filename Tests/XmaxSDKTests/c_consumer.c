@@ -98,7 +98,22 @@ int main(void) {
     CHECK(xmax_realtime_get_video_mirror(realtime, &mirror) == XMAX_INVALID_ARGUMENT);
     /* New creation options and source-bound failures work through the shared-library C boundary. */
     xmax_realtime configured = NULL;
-    xmax_realtime_options realtime_options = {sizeof(realtime_options), "x2.1", 0};
+    /* The ABI v2 prefix may be supplied by a caller built before provider selection. */
+    xmax_realtime_options realtime_options = {offsetof(xmax_realtime_options, provider), "x2.1", 0, "ignored"};
+    CHECK(xmax_realtime_create_with_options(client, &realtime_options, &configured) == XMAX_OK);
+    xmax_realtime_destroy(configured);
+    realtime_options.struct_size = sizeof(realtime_options);
+    CHECK(xmax_realtime_create_with_options(client, &realtime_options, &configured) == XMAX_INVALID_ARGUMENT);
+    CHECK(!configured && !xmax_rtc_provider_available("unknown") && !xmax_rtc_provider_available(NULL));
+    const char* providers[] = {"agora", "trtc", "vertc"};
+    for (int index = 0; index < 3; ++index) {
+        realtime_options.provider = providers[index];
+        const int available = xmax_rtc_provider_available(providers[index]);
+        CHECK(xmax_realtime_create_with_options(client, &realtime_options, &configured) ==
+              (available ? XMAX_OK : XMAX_UNSUPPORTED));
+        if (configured) xmax_realtime_destroy(configured);
+    }
+    realtime_options.provider = NULL;
     CHECK(xmax_realtime_create_with_options(client, &realtime_options, &configured) == XMAX_OK);
     xmax_quality_status configured_quality = {0};
     configured_quality.struct_size = sizeof(configured_quality);

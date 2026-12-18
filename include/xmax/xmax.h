@@ -1486,6 +1486,9 @@ typedef struct xmax_realtime_options {
      */
     int32_t adaptive_quality_enabled;
 
+    /** Optional "agora", "trtc", or "vertc". NULL uses the model default and omits provider from the request. */
+    const char* provider;
+
 } xmax_realtime_options;
 
 /**
@@ -1874,6 +1877,14 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_create_with_config(
     const xmax_realtime_config* config,
     xmax_realtime* out_realtime
 );
+
+/**
+ * Reports whether the native SDK includes the requested RTC adapter.
+ *
+ * @param[in] provider The provider ID, "agora", "trtc", or "vertc".
+ * @return One if included, zero for unavailable or unknown providers.
+ */
+XMAX_API int32_t XMAX_CALL xmax_rtc_provider_available(const char* provider);
 
 /**
  * Creates a realtime controller with an initial quality-adaptation policy.

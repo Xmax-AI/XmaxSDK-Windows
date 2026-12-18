@@ -11,6 +11,7 @@
 #include "Core/Realtime/XmaxRealtimeFactory.hpp"
 #include "Core/Realtime/XmaxRealtimeManager.hpp"
 #include "Foundation/Storage/PreferenceStore.hpp"
+#include "Foundation/RTC/RtcFactory.hpp"
 
 namespace xmax::detail {
 
@@ -31,13 +32,15 @@ std::unique_ptr<XmaxRealtimeManager> XmaxRealtimeFactory::make(
         XMAX_INVALID_ARGUMENT,
         "API service is required"
     );
+    auto factory = rtc_factory(api->config().provider());
     auto history = std::make_shared<QualityHistory>(
-        api->config().model,
-        make_preference_store()
+        api->config().server_model(),
+        make_preference_store(),
+        api->config().provider()
     );
     auto manager = std::make_unique<XmaxRealtimeManager>(
         std::move(api),
-        make_rtc,
+        std::move(factory),
         std::chrono::seconds(10),
         make_camera_capture,
         std::move(history)

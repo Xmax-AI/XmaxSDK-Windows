@@ -96,7 +96,7 @@ static void disabled_quality() {
 
 struct WaitingRtc : FakeRtc {
     std::atomic<int> waits{0};
-    void wait_remote(const Cancel& cancel, Clock::time_point) override {
+    void subscribe_remote_video(const Cancel& cancel, Clock::time_point) override {
         if (++waits != 1) {
             display_result();
             return;
@@ -148,7 +148,7 @@ static void replacement_during_connect() {
     auto second = std::make_shared<FakeRtc>();
     std::atomic<int> created{0};
     auto http = std::make_shared<FakeHttp>();
-    XmaxRealtimeManager manager(api(http), [&]() -> std::shared_ptr<Rtc> {
+    XmaxRealtimeManager manager(api(http), [&]() -> std::shared_ptr<RtcManaging> {
         return ++created == 1 ? first : second;
     });
     manager.prepare({640, 480, 30});

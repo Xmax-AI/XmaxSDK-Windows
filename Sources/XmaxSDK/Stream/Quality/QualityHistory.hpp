@@ -9,6 +9,7 @@
 //
 
 #pragma once
+#include "Foundation/RTC/RtcProvider.hpp"
 #include "Foundation/Json.hpp"
 #include "Foundation/Storage/PreferenceStore.hpp"
 
@@ -24,6 +25,9 @@ class QualityHistory {
      */
     std::string model_;
 
+    /** Isolates measurements from different transports. */
+    RtcProvider provider_;
+
     /**
      * The shared noncredential preference backend.
      */
@@ -37,7 +41,7 @@ class QualityHistory {
     std::string key(
         bool downlink
     ) const {
-        return "quality-agora-" + model_ + (downlink ? "-downlink" : "-uplink");
+        return std::string("quality-") + provider_identifier(provider_) + "-" + model_ + (downlink ? "-downlink" : "-uplink");
     }
 
   public:
@@ -47,9 +51,10 @@ class QualityHistory {
      */
     QualityHistory(
         std::string model,
-        std::shared_ptr<PreferenceStore> store
+        std::shared_ptr<PreferenceStore> store,
+        RtcProvider provider = RtcProvider::agora
     )
-        : model_(std::move(model)), store_(std::move(store)) {
+        : model_(std::move(model)), provider_(provider), store_(std::move(store)) {
     }
 
     /**

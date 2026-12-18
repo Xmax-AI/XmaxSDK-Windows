@@ -11,7 +11,8 @@
 #pragma once
 #include "Foundation/Json.hpp"
 #include "Foundation/Network/HttpTransport.hpp"
-#include "Foundation/RTC/RtcPlatform.hpp"
+#include "Foundation/RTC/RtcManaging.hpp"
+#include "Service/Realtime/RealtimeSessionConnection.hpp"
 #include "Media/Audio/MicrophoneCaptureController.hpp"
 #include "Stream/Room/RoomMessageDecoder.hpp"
 #include <algorithm>
@@ -76,13 +77,14 @@ struct FakeHttp : Http {
         return int(std::count(calls.begin(), calls.end(), call));
     }
 };
-struct FakeRtc : Rtc {
+struct FakeRtc : RtcManaging {
+    xmax::RtcProvider provider() const noexcept override { return xmax::RtcProvider::agora; }
     std::atomic<int> joins{0}, leaves{0}, pushes{0};
     std::atomic<bool> joined{false}, block_join{false};
     int remote_delay_ms = 0;
     std::mutex mutex;
     std::vector<std::string> messages;
-    RtcCallbacks callbacks;
+    RtcEventListener callbacks;
     bool auto_ack = true;
     RoomMessageDecoder decoder;
     VideoEncodingConfiguration encoding{};
@@ -90,12 +92,12 @@ struct FakeRtc : Rtc {
     bool audio_published = false;
     bool observing_media = false;
     std::vector<ExternalAudioPacket> audio_packets;
-    void audio_publication(bool enabled) override { audio_published = enabled; }
-    void push_audio(const ExternalAudioPacket& packet) override {
+    void publish_local_audio(bool enabled) override { audio_published = enabled; }
+    void push_external_audio_frame(const ExternalAudioPacket& packet) override {
         std::lock_guard<std::mutex> lock(mutex);
         audio_packets.push_back(packet);
     }
-    void join(const Connection&, VideoEncodingConfiguration config, bool publish_audio, RtcCallbacks cb,
+    void join_room(const RtcRoomJoinConfiguration&, VideoEncodingConfiguration config, bool publish_audio, RtcEventListener cb,
               const Cancel& cancel) override {
         callbacks = std::move(cb);
         encoding = config;
@@ -106,7 +108,7 @@ struct FakeRtc : Rtc {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         require(!cancel(), XMAX_CANCELLED, "Join cancelled");
     }
-    void send(const std::string& s) override {
+    void send_room_message(const std::string& s) override {
         std::optional<json> message;
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -116,8 +118,7 @@ struct FakeRtc : Rtc {
         if (auto_ack && message && message->contains("xid") && callbacks.message)
             callbacks.message("bot", json{{"event", "xid_ack"}, {"xid", (*message)["xid"]}, {"count", 1}}.dump());
     }
-    void push(const Frame&) override { ++pushes; }
-    void begin_generation() override {}
+    void push_external_video_frame(const Frame&) override { ++pushes; }
     void display_result() {
         if (!callbacks.frame) return;
         Frame frame;
@@ -126,7 +127,7 @@ struct FakeRtc : Rtc {
         frame.planes[0].assign(64, 0xff);
         callbacks.frame(std::move(frame));
     }
-    void wait_remote(const Cancel& cancel, Clock::time_point deadline) override {
+    void subscribe_remote_video(const Cancel& cancel, Clock::time_point deadline) override {
         const auto until = Clock::now() + std::chrono::milliseconds(remote_delay_ms);
         while (Clock::now() < until && !cancel()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -135,10 +136,10 @@ struct FakeRtc : Rtc {
         require(Clock::now() < deadline, XMAX_TIMEOUT, "Realtime generation start timed out");
         display_result();
     }
-    void volume(float value) override { remote_volume = value; }
+    void set_remote_audio_volume(float value) override { remote_volume = value; }
     void observe_remote_media(bool enabled) override { observing_media = enabled; }
-    void configure_encoding(VideoEncodingConfiguration value) override { encoding = value; }
-    void leave() noexcept override { audio_published = false; ++leaves; }
+    void configure_video_encoding(VideoEncodingConfiguration value) override { encoding = value; }
+    void leave_room() noexcept override { audio_published = false; ++leaves; }
     int messages_count() {
         std::lock_guard<std::mutex> lock(mutex);
         return int(messages.size());

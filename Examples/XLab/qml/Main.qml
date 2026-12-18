@@ -70,6 +70,29 @@ ApplicationWindow {
                         }
                     }
                     Pill {
+                        id: providerButton; objectName: "providerButton"
+                        visible: controller.providers.length > 1
+                        text: controller.providerDisplayName
+                        glyph: "chevron"; trailingGlyph: true; enabled: !controller.busy
+                        onClicked: providerPopup.open()
+                        Popup {
+                            id: providerPopup
+                            x: parent.width - width; y: parent.height + 8; width: 240; padding: 8
+                            background: Rectangle { color: "white"; radius: 12; border.color: "#e5e7eb" }
+                            contentItem: Column {
+                                Repeater {
+                                    model: controller.providers
+                                    delegate: ItemDelegate {
+                                        required property var modelData
+                                        width: 224; height: 36; text: modelData.name
+                                        highlighted: controller.provider === modelData.id
+                                        onClicked: { controller.provider = modelData.id; providerPopup.close() }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Pill {
                         id: keyButton; objectName: "keyButton"
                         glyph: "key"; text: controller.apiKey.length ? "****************" : ""
                         labelVerticalOffset: 4

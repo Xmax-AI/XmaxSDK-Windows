@@ -9,7 +9,7 @@
 //
 
 #pragma once
-#include "Foundation/RTC/RtcPlatform.hpp"
+#include "Foundation/RTC/RtcManaging.hpp"
 #include "Stream/Room/MessageCodec.hpp"
 #include <condition_variable>
 #include <deque>
@@ -39,7 +39,7 @@ class RoomMessageSender {
      * Queues a complete message, retaining the RTC adapter until all its fragments finish.
      */
     std::shared_future<void> enqueue(
-        std::shared_ptr<Rtc> rtc,
+        std::shared_ptr<RtcManaging> rtc,
         const json& message,
         Cancel cancelled
     );
@@ -59,7 +59,7 @@ class RoomMessageSender {
         /**
          * The native adapter retained until completion.
          */
-        std::shared_ptr<Rtc> rtc;
+        std::shared_ptr<RtcManaging> rtc;
 
         /**
          * The frozen UTF-8 provider packets.

@@ -247,16 +247,16 @@ static void camera_configuration() {
 struct ControlledRtc : FakeRtc {
     bool fail_encoding = false, fail_send = false;
     std::atomic<bool> block_send{false}, sending{false};
-    void configure_encoding(VideoEncodingConfiguration value) override {
+    void configure_video_encoding(VideoEncodingConfiguration value) override {
         require(!fail_encoding, XMAX_RTC_ERROR, "Encoder failed");
-        FakeRtc::configure_encoding(value);
+        FakeRtc::configure_video_encoding(value);
     }
-    void send(const std::string& value) override {
+    void send_room_message(const std::string& value) override {
         require(!fail_send, XMAX_RTC_ERROR, "Signal failed");
         sending = true;
         while (block_send)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        FakeRtc::send(value);
+        FakeRtc::send_room_message(value);
     }
 };
 
@@ -370,24 +370,24 @@ static void interaction_does_not_block_ui() {
 static void room_owns_partial_join_cleanup() {
     struct JoinFailure : FakeRtc {
         bool fail = true;
-        void join(const Connection& connection, VideoEncodingConfiguration encoding, bool microphone,
-                  RtcCallbacks callbacks, const Cancel& cancel) override {
-            FakeRtc::join(connection, encoding, microphone, std::move(callbacks), cancel);
+        void join_room(const RtcRoomJoinConfiguration& connection, VideoEncodingConfiguration encoding, bool microphone,
+                  RtcEventListener callbacks, const Cancel& cancel) override {
+            FakeRtc::join_room(connection, encoding, microphone, std::move(callbacks), cancel);
             require(!fail, XMAX_RTC_ERROR, "Join failed after backend allocation");
         }
     };
     auto rtc = std::make_shared<JoinFailure>();
-    RoomController room([rtc] { return rtc; });
-    Connection connection;
+    RoomController room;
+    RtcSessionConnection connection;
     connection.room = "room";
     VideoEncodingConfiguration encoding{{1280, 720, 30}, 500, 2000, XMAX_ENCODER_AUTO};
-    room.allocate();
+    room.bind(rtc);
     expect_error(XMAX_RTC_ERROR, [&] { room.join(connection, encoding, false, {}, [] { return false; }); });
-    CHECK(!room.joined() && !room.backend() && rtc->leaves == 1);
+    CHECK(!room.joined() && rtc->leaves == 1);
     rtc->fail = false;
-    room.allocate();
+    room.bind(rtc);
     room.join(connection, encoding, false, {}, [] { return false; });
-    CHECK(room.joined() && room.backend());
+    CHECK(room.joined() && rtc->joins == 2);
     room.leave();
     room.leave();
     CHECK(!room.joined() && rtc->leaves == 2);

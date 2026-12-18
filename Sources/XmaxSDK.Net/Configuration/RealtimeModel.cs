@@ -43,6 +43,9 @@ public static class RealtimeModelExtensions
         /// <summary>The display name of the model.</summary>
         public string DisplayName => Capabilities(model).DisplayName;
 
+        /// <summary>The RTC services available in this build, with the model default first when available.</summary>
+        public IReadOnlyList<RtcProvider> SupportedRtcProviders => XmaxClient.GetSupportedRtcProviders(model.Id);
+
         /// <summary>The supported camera and generation formats.</summary>
         public IReadOnlyList<RealtimeVideoFormat> SupportedVideoFormats => Capabilities(model).SupportedVideoFormats;
 

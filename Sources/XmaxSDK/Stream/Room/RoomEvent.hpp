@@ -9,8 +9,9 @@
 //
 
 #pragma once
+#include "Service/Realtime/RealtimeSessionConnection.hpp"
 #include "Foundation/Json.hpp"
-#include "Foundation/RTC/RtcPlatform.hpp"
+#include "Foundation/RTC/RtcManaging.hpp"
 
 namespace xmax::detail {
 
@@ -28,7 +29,7 @@ namespace xmax::detail {
  */
 json generation_event(
     const std::string& event,
-    const Connection& c,
+    const RtcSessionConnection& c,
     const std::string& task,
     xmax_video_format format,
     const std::string& prompt,
@@ -46,7 +47,7 @@ json generation_event(
  */
 json room_event(
     const std::string& event,
-    const Connection& connection,
+    const RtcSessionConnection& connection,
     const std::string& task = {}
 );
 } // namespace xmax::detail

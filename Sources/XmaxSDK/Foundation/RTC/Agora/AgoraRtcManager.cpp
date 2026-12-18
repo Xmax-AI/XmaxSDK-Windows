@@ -1,5 +1,5 @@
 //
-//  AgoraRtcPlatform.cpp
+//  AgoraRtcManager.cpp
 //  XmaxSDK
 //
 //  Author: 翁跃庭 (Yueting Weng)
@@ -10,7 +10,7 @@
 
 #include "Foundation/RTC/RtcStatsLogger.hpp"
 #include "Foundation/RTC/RtcMediaSubmissionMetrics.hpp"
-#include "Foundation/RTC/RtcPlatform.hpp"
+#include "Foundation/RTC/RtcManaging.hpp"
 #include "Foundation/Text/Utf8.hpp"
 #include <IAgoraMediaEngine.h>
 #include <IAgoraRtcEngine.h>
@@ -62,7 +62,7 @@ void check_rtc(
  * Manages the RTC engine, external publication, and result observation; only one engine instance may be
  * active per process.
  */
-class AgoraRtc final : public Rtc,
+class AgoraRtcManager final : public RtcManaging,
                        private IRtcEngineEventHandler,
                        private IVideoFrameObserver,
                        private agora::media::IAudioFrameObserver {
@@ -137,7 +137,7 @@ class AgoraRtc final : public Rtc,
     /**
      * Whether the current generation has received its first result frame.
      */
-    bool generation_result_lost_ = false;
+    bool subscription_lost_ = false;
 
     /**
      * The result-user playback volume in [0, 1], protected by the native engine mutex.
@@ -176,7 +176,7 @@ class AgoraRtc final : public Rtc,
     bool result_video_subscribed_ = false;
 
     /** Whether the current generation start command has been confirmed, guarded by the metadata mutex. */
-    bool generation_confirmed_ = false;
+    bool video_requested_ = false;
 
     /** Invalidates decoded frames copied concurrently with publication and task changes. */
     uint64_t result_video_revision_ = 0;
@@ -189,7 +189,7 @@ class AgoraRtc final : public Rtc,
     /**
      * The connection's frame, event, failure, and publication callbacks.
      */
-    RtcCallbacks callbacks_;
+    RtcEventListener callbacks_;
 
     /**
      * Serializes video submissions and protects the contiguous buffer for multiplane input.
@@ -226,7 +226,7 @@ class AgoraRtc final : public Rtc,
                 XMAX_CANCELLED,
                 "RTC operation cancelled"
             );
-            require(!result || !generation_result_lost_, XMAX_CANCELLED, "Result video was unpublished");
+            require(!result || !subscription_lost_, XMAX_CANCELLED, "Result video was unpublished");
             require(
                 failure_.empty(),
                 failure_code_,
@@ -237,7 +237,7 @@ class AgoraRtc final : public Rtc,
                 XMAX_TIMEOUT,
                 result ? "Realtime generation start timed out" : "RTC join timed out"
             );
-            if (result ? (generation_confirmed_ && result_video_subscribed_) : joined_.load())
+            if (result ? (video_requested_ && result_video_subscribed_) : joined_.load())
                 return;
             changed_.wait_until(lock, std::min(deadline, Clock::now() + std::chrono::milliseconds(20)));
         }
@@ -290,7 +290,7 @@ class AgoraRtc final : public Rtc,
     /**
      * Acquires the process-wide engine lease, rejecting conflicts before server-session allocation.
      */
-    AgoraRtc() {
+    AgoraRtcManager() {
         std::lock_guard<std::mutex> lock(engine_lease);
         require(
             !engine_in_use,
@@ -304,8 +304,8 @@ class AgoraRtc final : public Rtc,
     /**
      * Leaves RTC and releases the exclusive engine lease.
      */
-    ~AgoraRtc() override {
-        leave();
+    ~AgoraRtcManager() override {
+        leave_room();
     }
 
     /**
@@ -318,16 +318,16 @@ class AgoraRtc final : public Rtc,
      * stop returns.
      * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
      */
-    void join(
-        const Connection& c,
+    void join_room(
+        const RtcRoomJoinConfiguration& c,
         VideoEncodingConfiguration encoding,
         bool publish_audio,
-        RtcCallbacks cb,
+        RtcEventListener cb,
         const Cancel& cancel
     ) override {
-        log_token_ = XmaxLogger::protect_secret(c.token);
+        log_token_ = XmaxLogger::protect_secret(c.room_token());
         room_ = c.room;
-        bot_ = c.bot;
+
 
         const auto f = encoding.format;
         callbacks_ = std::move(cb);
@@ -428,7 +428,7 @@ class AgoraRtc final : public Rtc,
         options.autoSubscribeAudio = false;
         check_rtc(
             engine_->joinChannelWithUserAccount(
-                c.token.c_str(),
+                c.room_token().c_str(),
                 c.room.c_str(),
                 c.user.c_str(),
                 options
@@ -455,7 +455,7 @@ class AgoraRtc final : public Rtc,
         );
     }
 
-    void audio_publication(bool enabled) override {
+    void publish_local_audio(bool enabled) override {
         std::lock_guard<std::mutex> lock(engine_mutex_);
         require(engine_ && joined_ && !stopping_, XMAX_INVALID_STATE, "No joined RTC room");
         if (enabled == audio_published_)
@@ -476,7 +476,7 @@ class AgoraRtc final : public Rtc,
      * @param[in] bytes The encoded bytes to process; they must remain valid until this synchronous call
      * returns.
      */
-    void send(
+    void send_room_message(
         const std::string& bytes
     ) override {
         std::lock_guard<std::mutex> lock(engine_mutex_);
@@ -500,7 +500,7 @@ class AgoraRtc final : public Rtc,
      *
      * @param[in] f The frame to validate or deliver, with pixel storage valid throughout the call.
      */
-    void push(
+    void push_external_video_frame(
         const Frame& f
     ) override {
         if (!joined_ || stopping_)
@@ -548,7 +548,7 @@ class AgoraRtc final : public Rtc,
      *
      * @param[in] source The 480 copied samples and shared source timestamp in microseconds.
      */
-    void push_audio(
+    void push_external_audio_frame(
         const ExternalAudioPacket& source
     ) override {
         const bool profiling = XmaxLogger::is_enabled(XMAX_LOG_PERFORMANCE);
@@ -581,44 +581,50 @@ class AgoraRtc final : public Rtc,
         check_rtc(result, "pushAudioFrame");
     }
 
-    /**
-     * Waits for the selected result user to publish video.
-     *
-     * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
-     */
-    void wait_remote(const Cancel& cancel, Clock::time_point deadline) override {
+    /** Subscribes to the selected user and waits for its publication. */
+    void subscribe_remote_video(const Cancel& cancel, Clock::time_point deadline) override {
+        {
+            std::lock_guard<std::mutex> lock(metadata_mutex_);
+            video_requested_ = true;
+        }
         wait(true, cancel, deadline);
     }
 
-    /**
-     * Resets publication confirmation for the next generation.
-     */
-    void begin_generation() override {
-        end_generation();
+    /** Identifies the native channel transport. */
+    RtcProvider provider() const noexcept override {
+        return RtcProvider::agora;
     }
 
-    void confirm_generation() override {
-        std::lock_guard<std::mutex> lock(metadata_mutex_);
-        generation_confirmed_ = true;
-        changed_.notify_all();
+    /** Selects the account whose numeric UID is resolved by Agora callbacks. */
+    void select_remote_user(const std::string& user) override { bot_ = user; }
+
+    /** Refreshes the token while this adapter still owns the engine. */
+    void update_credentials(const RtcRoomJoinConfiguration& config) override {
+        std::lock_guard<std::mutex> lock(engine_mutex_);
+        if (stopping_ || !engine_) return;
+        auto secret = XmaxLogger::protect_secret(config.room_token());
+        check_rtc(engine_->renewToken(config.room_token().c_str()), "renewToken");
+        log_token_ = std::move(secret);
     }
 
-    void end_generation() override {
+    /** Stops frame delivery and invalidates any in-flight decoded frame. */
+    void unsubscribe_remote_video() override {
         std::lock_guard<std::mutex> lock(metadata_mutex_);
         ++result_video_revision_;
-        if (std::exchange(generation_confirmed_, false))
+        if (std::exchange(video_requested_, false))
             clear_downlink_statistics();
-        generation_result_lost_ = false;
+        subscription_lost_ = false;
     }
 
-    void result_audio(bool enabled) override {
+    /** Enables playback only when the selected account has a current video subscription. */
+    void subscribe_remote_audio(bool enabled) override {
         std::lock_guard<std::mutex> lock(engine_mutex_);
         const auto uid = bot_uid_.load();
         bool subscribed;
         {
             std::lock_guard<std::mutex> result_lock(metadata_mutex_);
-            require(!enabled || !generation_result_lost_, XMAX_CANCELLED, "Result video was unpublished");
-            subscribed = result_video_subscribed_ && generation_confirmed_;
+            require(!enabled || !subscription_lost_, XMAX_CANCELLED, "Result video was unpublished");
+            subscribed = result_video_subscribed_ && video_requested_;
         }
         update_result_audio(uid, enabled && subscribed);
     }
@@ -628,7 +634,7 @@ class AgoraRtc final : public Rtc,
      *
      * @param[in] volume A finite volume in [0, 1]; 0 mutes playback.
      */
-    void volume(
+    void set_remote_audio_volume(
         float volume
     ) override {
         std::lock_guard<std::mutex> lock(engine_mutex_);
@@ -664,7 +670,7 @@ class AgoraRtc final : public Rtc,
      * @param[in] value The resolved encoding dimensions, frame rate, bitrate limits, and degradation
      * preference.
      */
-    void configure_encoding(
+    void configure_video_encoding(
         VideoEncodingConfiguration value
     ) override {
         std::lock_guard<std::mutex> lock(engine_mutex_);
@@ -698,7 +704,7 @@ class AgoraRtc final : public Rtc,
     /**
      * Stops publication, releases the engine outside callback locks, and drains callback delivery.
      */
-    void leave() noexcept override {
+    void leave_room() noexcept override {
         stopping_ = true;
         joined_ = false;
         changed_.notify_all();
@@ -788,8 +794,17 @@ class AgoraRtc final : public Rtc,
             failure(("RTC connection failed (" + std::to_string(int(reason)) + ")").c_str());
     }
 
+    void onTokenPrivilegeWillExpire(const char*) override {
+        if (!stopping_ && callbacks_.credentials_required)
+            callbacks_.credentials_required();
+    }
+
+    /** Requests fresh credentials after expiry. */
     void onRequestToken() override {
-        failure("RTC token expired");
+        if (!stopping_ && callbacks_.credentials_required)
+            callbacks_.credentials_required();
+        else
+            failure("RTC token expired");
     }
 
     /**
@@ -889,7 +904,7 @@ class AgoraRtc final : public Rtc,
         uid_t uid,
         const rtc::UserInfo& info
     ) override {
-        if (stopping_ || bot_ != info.userAccount)
+        if (stopping_ || (!bot_.empty() && bot_ != info.userAccount))
             return;
 
         try {
@@ -897,6 +912,8 @@ class AgoraRtc final : public Rtc,
             if (!engine_ || stopping_)
                 return;
 
+            if (bot_.empty() && bot_uid_ && bot_uid_ != uid)
+                return;
             check_rtc(
                 engine_->adjustUserPlaybackSignalVolume(uid, int(std::lround(volume_ * 100))),
                 "adjustUserPlaybackSignalVolume"
@@ -995,8 +1012,8 @@ class AgoraRtc final : public Rtc,
             return;
         result_video_subscribed_ = false;
         ++result_video_revision_;
-        if (std::exchange(generation_confirmed_, false)) {
-            generation_result_lost_ = true;
+        if (std::exchange(video_requested_, false)) {
+            subscription_lost_ = true;
             if (callbacks_.video_unpublished)
                 callbacks_.video_unpublished();
             changed_.notify_all();
@@ -1097,7 +1114,7 @@ class AgoraRtc final : public Rtc,
         const RemoteVideoStats& stats
     ) override {
         std::lock_guard<std::mutex> lock(metadata_mutex_);
-        if (stopping_ || stats.uid != bot_uid_ || !result_video_subscribed_ || !generation_confirmed_)
+        if (stopping_ || stats.uid != bot_uid_ || !result_video_subscribed_ || !video_requested_)
             return;
 
         xmax_event e{};
@@ -1357,7 +1374,7 @@ class AgoraRtc final : public Rtc,
         uint64_t revision;
         {
             std::lock_guard<std::mutex> lock(metadata_mutex_);
-            if (!result_video_subscribed_ || !generation_confirmed_)
+            if (!result_video_subscribed_ || !video_requested_)
                 return true;
             revision = result_video_revision_;
         }
@@ -1450,7 +1467,7 @@ class AgoraRtc final : public Rtc,
         uint64_t revision;
         {
             std::lock_guard<std::mutex> lock(metadata_mutex_);
-            if (!generation_confirmed_ || !result_video_subscribed_)
+            if (!video_requested_ || !result_video_subscribed_)
                 return true;
             revision = result_video_revision_;
         }
@@ -1505,19 +1522,8 @@ class AgoraRtc final : public Rtc,
 };
 } // namespace
 
-/**
- * Reports whether the current build includes a native RTC backend.
- */
-bool rtc_available() noexcept {
-    return true;
-}
-
-/**
- * Creates a native RTC adapter or reports unsupported capability on other platforms.
- *
- * @return A shared native RTC adapter; unsupported platforms throw a capability error.
- */
-std::shared_ptr<Rtc> make_rtc() {
-    return std::make_shared<AgoraRtc>();
+/** Creates the Agora adapter on the connection lifecycle thread. */
+std::shared_ptr<RtcManaging> make_agora_rtc() {
+    return std::make_shared<AgoraRtcManager>();
 }
 } // namespace xmax::detail

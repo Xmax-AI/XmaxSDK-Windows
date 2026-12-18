@@ -100,6 +100,22 @@ class BehaviorTests : public QObject {
         QVERIFY(controller.error.isEmpty());
     }
 
+    void providerSelectionDoesNotStartCapture() {
+        XLabController controller(true);
+        const auto model = controller.model();
+        for (const auto& entry : controller.providers()) {
+            const auto option = entry.toMap();
+            const auto id = option.value("id").toString();
+            controller.setProvider(id);
+            QCOMPARE(controller.provider(), id);
+            QCOMPARE(controller.providerDisplayName(), option.value("name").toString());
+            controller.setProvider("unknown");
+            QCOMPARE(controller.provider(), id);
+            QCOMPARE(controller.model(), model);
+            QVERIFY(!controller.active && !controller.busy);
+        }
+    }
+
     void modelSelectionDoesNotStartCapture() {
         XLabController controller(true);
         QCOMPARE(controller.model(), QString("x2.1"));

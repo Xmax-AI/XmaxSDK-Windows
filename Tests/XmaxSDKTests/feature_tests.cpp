@@ -243,10 +243,10 @@ static void quality_policy() {
 }
 static void playback_policy_before_join() {
     struct Probe : FakeRtc {
-        void join(const Connection& connection, VideoEncodingConfiguration format, bool mic,
-                  RtcCallbacks callbacks, const Cancel& cancel) override {
+        void join_room(const RtcRoomJoinConfiguration& connection, VideoEncodingConfiguration format, bool mic,
+                  RtcEventListener callbacks, const Cancel& cancel) override {
             CHECK(remote_volume == .25f);
-            FakeRtc::join(connection, format, mic, std::move(callbacks), cancel);
+            FakeRtc::join_room(connection, format, mic, std::move(callbacks), cancel);
         }
     };
     auto http = std::make_shared<FakeHttp>();
@@ -329,14 +329,14 @@ static void playback_volume_during_first_frame_wait() {
          * @param[in] cancel The operation cancellation predicate.
          * @param[in] keepalive The room and server maintenance callback.
          */
-        void wait_remote(
+        void subscribe_remote_video(
             const Cancel& cancel, Clock::time_point deadline
         ) override {
             waiting = true;
             while (held && !cancel()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            FakeRtc::wait_remote(cancel, deadline);
+            FakeRtc::subscribe_remote_video(cancel, deadline);
         }
     };
     auto http = std::make_shared<FakeHttp>();
@@ -393,27 +393,27 @@ static void playback_volume_during_room_release() {
          *
          * @param[in] value The normalized playback volume.
          */
-        void volume(
+        void set_remote_audio_volume(
             float value
         ) override {
             ++volume_calls;
-            FakeRtc::volume(value);
+            FakeRtc::set_remote_audio_volume(value);
         }
 
         /**
          * Blocks callback draining until explicitly released.
          */
-        void leave() noexcept override {
+        void leave_room() noexcept override {
             draining = true;
             while (held)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            FakeRtc::leave();
+            FakeRtc::leave_room();
         }
     };
     auto first = std::make_shared<Probe>();
     auto second = std::make_shared<FakeRtc>();
     int allocations = 0;
-    StreamController stream([&]() -> std::shared_ptr<Rtc> { return allocations++ == 0 ? first : second; });
+    StreamController stream([&]() -> std::shared_ptr<RtcManaging> { return allocations++ == 0 ? first : second; });
     stream.volume(.25f);
     stream.allocate();
     stream.join({"a", "r", "u", "t", "b"}, {1920, 1024, 30}, false, {}, [] { return false; });
@@ -460,11 +460,11 @@ static void playback_volume_failure_preserves_generation() {
          *
          * @param[in] value The normalized playback volume.
          */
-        void volume(
+        void set_remote_audio_volume(
             float value
         ) override {
             require(!reject, XMAX_RTC_ERROR, "Native volume update rejected");
-            FakeRtc::volume(value);
+            FakeRtc::set_remote_audio_volume(value);
         }
     };
     auto http = std::make_shared<FakeHttp>();
@@ -494,16 +494,16 @@ static void long_signaling_keepalive() {
     struct DroppedHeartbeat : FakeRtc {
         std::atomic<int> heartbeat_attempts{0};
         std::atomic<bool> waiting_for_result{false}, release_result{false};
-        void send(const std::string& value) override {
+        void send_room_message(const std::string& value) override {
             if (json::parse(value).value("event", "") == "heartbeat" && ++heartbeat_attempts == 1)
                 throw Error(XMAX_RTC_ERROR, "First room heartbeat was dropped");
-            FakeRtc::send(value);
+            FakeRtc::send_room_message(value);
         }
-        void wait_remote(const Cancel& cancel, Clock::time_point deadline) override {
+        void subscribe_remote_video(const Cancel& cancel, Clock::time_point deadline) override {
             waiting_for_result = true;
             while (!release_result && !cancel())
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            FakeRtc::wait_remote(cancel, deadline);
+            FakeRtc::subscribe_remote_video(cancel, deadline);
         }
     };
     auto http = std::make_shared<FakeHttp>();

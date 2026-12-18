@@ -27,12 +27,14 @@ StreamController::~StreamController() {
  * Creates the native RTC adapter before allocating a server session.
  */
 void StreamController::allocate() {
-    room_.allocate();
-
-    auto rtc = room_.retained_backend();
+    require(!rtc_, XMAX_INVALID_STATE, "RTC transport already allocated");
+    auto rtc = factory_();
+    room_.bind(rtc);
+    rtc_ = rtc;
+    encoding_.provider(rtc->provider());
     {
         std::lock_guard<std::mutex> lock(playback_mutex_);
-        rtc->volume(volume_);
+        rtc->set_remote_audio_volume(volume_);
         playback_rtc_.swap(rtc);
     }
 }
@@ -50,10 +52,10 @@ void StreamController::allocate() {
  * @param[in] generation_format The generation canvas; zero dimensions select the input format.
  */
 void StreamController::join(
-    const Connection& connection,
+    const RtcSessionConnection& connection,
     xmax_video_format format,
     bool publish_audio,
-    RtcCallbacks callbacks,
+    RtcEventListener callbacks,
     const Cancel& cancel,
     xmax_video_format generation_format
 ) {
@@ -82,10 +84,12 @@ void StreamController::join(
     }
     quality_.reset_samples();
     require(
-        room_.backend() != nullptr,
+        rtc_.get() != nullptr,
         XMAX_INVALID_STATE,
         "Allocate an RTC backend before joining"
     );
+    require(connection.provider() == rtc_->provider(), XMAX_SESSION_ERROR, "RTC adapter mismatch");
+    rtc_->select_remote_user(connection.bot);
     room_.join(
         connection,
         uplink_encoding(quality_.up.level),
@@ -93,7 +97,8 @@ void StreamController::join(
         std::move(callbacks),
         cancel
     );
-    room_.backend()->observe_remote_media(remote_media_enabled_);
+    rtc_->observe_remote_media(remote_media_enabled_);
+    std::atomic_store(&media_rtc_, rtc_);
     XmaxLogger::write(
         LogCategory::Stream,
         XMAX_LOG_INFO,
@@ -132,7 +137,7 @@ void StreamController::start(
         XMAX_INVALID_STATE,
         "No RTC room is connected"
     );
-    room_.backend()->begin_generation();
+    rtc_->unsubscribe_remote_video();
     room_.send(
         generation_message(
             "start",
@@ -144,7 +149,6 @@ void StreamController::start(
         {},
         deadline
     );
-    room_.backend()->confirm_generation();
 }
 
 /**
@@ -154,11 +158,11 @@ void StreamController::start(
  * @param[in] deadline The startup deadline shared with the start send.
  */
 void StreamController::wait_remote(const Cancel& cancel, Clock::time_point deadline) {
-    room_.backend()->wait_remote(cancel, deadline);
+    rtc_->subscribe_remote_video(cancel, deadline);
 }
 
 void StreamController::activate_result_audio() {
-    room_.backend()->result_audio(true);
+    rtc_->subscribe_remote_audio(true);
 }
 
 /**
@@ -232,10 +236,13 @@ void StreamController::stop_generation(
     );
     room_.cancel_commands();
     const auto task = std::exchange(room_.task, {});
-    room_.backend()->end_generation();
+    rtc_->unsubscribe_remote_video();
     std::exception_ptr audio_failure;
-    try { room_.backend()->result_audio(false); }
-    catch (...) { audio_failure = std::current_exception(); }
+    try {
+        rtc_->subscribe_remote_audio(false);
+    } catch (...) {
+        audio_failure = std::current_exception();
+    }
     if (!task.empty())
         room_.send(
             room_event(
@@ -253,7 +260,7 @@ void StreamController::stop_generation(
  * Disconnects media-thread RTC access, leaves the room, and clears signaling state.
  */
 void StreamController::stop() noexcept {
-    std::shared_ptr<Rtc> retired_playback;
+    std::shared_ptr<RtcManaging> retired_playback;
     {
         std::lock_guard<std::mutex> lock(playback_mutex_);
         retired_playback = std::move(playback_rtc_);
@@ -274,7 +281,9 @@ void StreamController::stop() noexcept {
         } catch (...) {
         }
     }
+    std::atomic_store(&media_rtc_, std::shared_ptr<RtcManaging>{});
     room_.leave();
+    rtc_.reset();
     quality_.reset_samples();
 }
 
@@ -287,7 +296,8 @@ void StreamController::stop() noexcept {
 void StreamController::push(
     const Frame& frame
 ) {
-    room_.push(frame);
+    if (auto rtc = std::atomic_load(&media_rtc_))
+        rtc->push_external_video_frame(frame);
 }
 
 /**
@@ -305,7 +315,7 @@ void StreamController::volume(
     );
     std::lock_guard<std::mutex> lock(playback_mutex_);
     if (playback_rtc_)
-        playback_rtc_->volume(value);
+        playback_rtc_->set_remote_audio_volume(value);
     volume_ = value;
 }
 
@@ -336,7 +346,7 @@ void StreamController::encoding(
         value,
         format_,
         quality_.up.level,
-        room_.joined() ? room_.backend() : nullptr
+        room_.joined() ? rtc_.get() : nullptr
     );
 }
 
@@ -511,7 +521,7 @@ xmax_event StreamController::set_quality(
                 room_.send(message, cancel, maintain);
             }
         } else {
-            room_.backend()->configure_encoding(uplink_encoding(level));
+            rtc_->configure_video_encoding(uplink_encoding(level));
         }
 
         policy.complete(

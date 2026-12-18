@@ -10,7 +10,6 @@
 
 #pragma once
 #include "Service/Realtime/RealtimeSession.hpp"
-#include "Foundation/RTC/RtcPlatform.hpp"
 #include "Service/Network/ApiService.hpp"
 #include "Service/Realtime/RealtimeSessionHeartbeat.hpp"
 
@@ -24,7 +23,9 @@ namespace xmax::detail {
  * @return A session record with its server identifier and validated RTC information.
  */
 RealtimeSession parse_connection(
-    const json& payload
+    const json& payload,
+    RtcProvider provider = RtcProvider::agora,
+    bool explicitly_requested = false
 );
 
 /**
@@ -91,6 +92,10 @@ class RealtimeSessionService {
      */
     void stop_heartbeat();
 
+    /** Connects expiry and renewal to this session without retaining its transport after leave. */
+    std::function<void()> bind_credentials(std::function<void(const RtcRoomJoinConfiguration&)> apply);
+
+
     /**
      * Closes the active server session and clears its local record.
      */
@@ -128,5 +133,11 @@ class RealtimeSessionService {
      * The session heartbeat worker, drained before releasing its HTTP dependencies.
      */
     std::unique_ptr<RealtimeSessionHeartbeat> heartbeat_;
+
+    /** Cancellation and expiry are scoped to one server session. */
+    std::shared_ptr<RealtimeSessionHeartbeat::Refresh> refresh_;
+
+    /** Applies token changes to the transport that joined this room. */
+    std::function<void(const json&, bool)> update_;
 };
 } // namespace xmax::detail

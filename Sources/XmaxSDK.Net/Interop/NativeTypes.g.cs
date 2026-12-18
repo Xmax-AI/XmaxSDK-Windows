@@ -271,6 +271,7 @@ internal unsafe struct xmax_realtime_options
     public uint @struct_size;
     public byte* @model;
     public int @adaptive_quality_enabled;
+    public byte* @provider;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 8)]

@@ -1,5 +1,5 @@
 //
-//  RtcPlatform.hpp
+//  RtcManaging.hpp
 //  XmaxSDK
 //
 //  Author: 翁跃庭 (Yueting Weng)
@@ -9,10 +9,10 @@
 //
 
 #pragma once
-#include "Foundation/RTC/RtcCallbacks.hpp"
+#include "Foundation/RTC/RtcEventListener.hpp"
 #include "Foundation/Media/ExternalAudioPacket.hpp"
 #include "Foundation/RTC/VideoEncodingConfiguration.hpp"
-#include "Foundation/RTC/Connection.hpp"
+#include "Foundation/RTC/RoomJoinConfiguration.hpp"
 #include "Foundation/Media/VideoFrame.hpp"
 
 namespace xmax::detail {
@@ -21,7 +21,7 @@ namespace xmax::detail {
  * The transport contract for room connection, external publication, result reception, and encoding
  * configuration.
  */
-class Rtc {
+class RtcManaging {
 
   public:
 
@@ -30,7 +30,7 @@ class Rtc {
      *
      * @note Finish concurrent calls using this object before destroying it.
      */
-    virtual ~Rtc() = default;
+    virtual ~RtcManaging() = default;
 
     /**
      * Initializes native RTC with encoding, audio policy, and callbacks, then waits for room join.
@@ -42,16 +42,20 @@ class Rtc {
      * before leave returns.
      * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
      */
-    virtual void join(
-        const Connection& connection,
+    virtual void join_room(
+        const RtcRoomJoinConfiguration& connection,
         VideoEncodingConfiguration encoding,
         bool publish_audio,
-        RtcCallbacks callbacks,
+        RtcEventListener callbacks,
         const Cancel& cancel
     ) = 0;
 
-    /** Changes custom PCM publication while connected. */
-    virtual void audio_publication(bool enabled) {
+    /**
+     * Changes custom PCM publication while connected.
+     */
+    virtual void publish_local_audio(
+        bool enabled
+    ) {
         require(!enabled, XMAX_UNSUPPORTED, "Custom PCM publication is unavailable");
     }
 
@@ -61,7 +65,7 @@ class Rtc {
      * @param[in] bytes The encoded bytes to process; they must remain valid until this synchronous call
      * returns.
      */
-    virtual void send(
+    virtual void send_room_message(
         const std::string& bytes
     ) = 0;
 
@@ -71,7 +75,7 @@ class Rtc {
      * @param[in] frame The frame or borrowed view to deliver; its pixels must remain valid until this
      * synchronous call returns.
      */
-    virtual void push(
+    virtual void push_external_video_frame(
         const Frame& frame
     ) = 0;
 
@@ -80,37 +84,56 @@ class Rtc {
      *
      * @param[in] frame The 480 mono PCM16 samples and shared source timestamp.
      */
-    virtual void push_audio(
+    virtual void push_external_audio_frame(
         const ExternalAudioPacket& frame
     ) {
         (void)frame;
-        throw Error(
-            XMAX_UNSUPPORTED,
-            "This RTC backend does not support external audio"
-        );
+        throw Error(XMAX_UNSUPPORTED, "This RTC backend does not support external audio");
     }
 
     /**
-     * Resets first-result tracking before a new generation task.
+     * Selects the remote account before the first room event.
      */
-    virtual void begin_generation() = 0;
-
-    /** Enables result frames after the start command has been confirmed. */
-    virtual void confirm_generation() {}
-
-    /** Invalidates frame delivery for the ending generation task. */
-    virtual void end_generation() {}
+    virtual void select_remote_user(
+        const std::string&
+    ) {
+    }
 
     /**
-     * Waits for the selected result user's published video after start signaling.
-     *
-     * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
-     * @param[in] deadline The monotonic generation startup deadline.
+     * Subscribes to the selected remote video before the caller's deadline.
      */
-    virtual void wait_remote(const Cancel& cancel, Clock::time_point deadline) = 0;
+    virtual void subscribe_remote_video(
+        const Cancel& cancel,
+        Clock::time_point deadline
+    ) = 0;
 
-    /** Changes result audio subscription at a generation boundary. */
-    virtual void result_audio(bool enabled) { (void)enabled; }
+    /**
+     * Invalidates the remote video subscription while retaining the room.
+     */
+    virtual void unsubscribe_remote_video() {
+    }
+
+    /**
+     * Applies new token credentials without changing the room identity.
+     */
+    virtual void update_credentials(
+        const RtcRoomJoinConfiguration&
+    ) {
+    }
+
+    /**
+     * Identifies the signaling protocol for this adapter.
+     */
+    virtual RtcProvider provider() const noexcept = 0;
+
+    /**
+     * Changes result audio subscription at a generation boundary.
+     */
+    virtual void subscribe_remote_audio(
+        bool enabled
+    ) {
+        (void)enabled;
+    }
 
     /**
      * Retains result-user playback volume and applies it when remote audio is available.
@@ -120,7 +143,7 @@ class Rtc {
      * @note May run concurrently with room join and leave. Native resources and the retained setting
      * must remain protected without holding a lock across connection or first-frame waits.
      */
-    virtual void volume(
+    virtual void set_remote_audio_volume(
         float value
     ) = 0;
 
@@ -139,20 +162,20 @@ class Rtc {
      * @param[in] value The resolved encoding dimensions, frame rate, bitrate limits, and degradation
      * preference.
      */
-    virtual void configure_encoding(
+    virtual void configure_video_encoding(
         VideoEncodingConfiguration value
     ) = 0;
 
     /**
      * Leaves RTC and drains frame, event, and failure callbacks before returning.
      */
-    virtual void leave() noexcept = 0;
+    virtual void leave_room() noexcept = 0;
 };
 
 /**
  * The shared native RTC adapter factory; must not return an empty object.
  */
-using RtcFactory = std::function<std::shared_ptr<Rtc>()>;
+using RtcFactory = std::function<std::shared_ptr<RtcManaging>()>;
 
 /**
  * Reports whether the current build includes a native RTC backend.
@@ -164,5 +187,5 @@ bool rtc_available() noexcept;
  *
  * @return A shared native RTC adapter; unsupported platforms throw a capability error.
  */
-std::shared_ptr<Rtc> make_rtc();
+std::shared_ptr<RtcManaging> make_rtc();
 } // namespace xmax::detail

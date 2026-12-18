@@ -27,6 +27,9 @@ internal static unsafe partial class NativeMethods
     internal static partial int xmax_realtime_create_with_config(nint @client, xmax_realtime_config* @config, nint* @out_realtime);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int xmax_rtc_provider_available(byte* @provider);
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int xmax_realtime_create_with_options(nint @client, xmax_realtime_options* @options, nint* @out_realtime);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

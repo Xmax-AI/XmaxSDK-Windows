@@ -47,6 +47,33 @@ try
             }
             return Task.CompletedTask;
         });
+    await Test("RTC selection preserves explicit and implicit providers", async () =>
+    {
+        var defaults = new RealtimeConfiguration();
+        Check(defaults.Provider == RtcProvider.Agora && defaults.RequestedProvider is null, "implicit default");
+        Check(new RealtimeConfiguration("x2.0").Provider == RtcProvider.VeRtc, "X2.0 default");
+        Check(new RealtimeConfiguration("custom-id", false).Provider == RtcProvider.Agora, "legacy signature");
+        Check(new RealtimeConfiguration("x2.2", RtcProvider.Agora).RequestedProvider == RtcProvider.Agora, "explicit default");
+        var providers = RealtimeModel.X2_2.SupportedRtcProviders;
+        Check(providers.SequenceEqual(XmaxClient.GetSupportedRtcProviders("custom-id")), "custom provider list");
+        Check(providers.Distinct().Count() == providers.Count, "provider uniqueness");
+        if (providers.Contains(RtcProvider.Agora)) Check(providers[0] == RtcProvider.Agora, "X2.2 order");
+        if (providers.Contains(RtcProvider.VeRtc))
+            Check(XmaxClient.GetSupportedRtcProviders("x2.0")[0] == RtcProvider.VeRtc, "X2.0 order");
+        using var client = new XmaxClient();
+        foreach (var provider in providers)
+        {
+            var config = new RealtimeConfiguration(RealtimeModel.X2_2Flash, provider, false);
+            Check(config.Provider == provider && !config.IsAdaptiveQualityEnabled, "provider and adaptation");
+            await using var controller = client.CreateRealtimeManager(config);
+        }
+        try
+        {
+            _ = new RealtimeConfiguration("x2.2", (RtcProvider)1234);
+            throw new Exception("Invalid provider accepted");
+        }
+        catch (ArgumentOutOfRangeException) { }
+    });
     // Opt-in hardware check; the normal regression suite never opens a physical capture device.
     if (Environment.GetEnvironmentVariable("XMAX_TEST_CAMERA_OPTIONS") == "1")
     {

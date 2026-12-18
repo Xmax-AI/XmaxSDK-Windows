@@ -81,20 +81,30 @@ public sealed partial class MainWindow
         list.Children.Add(choose);
         OpenPopup(cameraButton, list, 276, 8);
     }
-    private void OpenModels()
+    private void OpenModels() => OpenChoices(modelButton, MainViewModel.Models, Model.SelectedModel,
+        model => model.DisplayName, model => model.Id, model => Model.SelectedModel = model);
+
+    private void OpenProviders()
+    {
+        if (Model.SelectedProvider is { } current)
+            OpenChoices(providerButton, Model.Providers, current, MainViewModel.ProviderName, MainViewModel.ProviderName,
+                provider => Model.SelectedProvider = provider);
+    }
+
+    private void OpenChoices<T>(Pill anchor, IReadOnlyList<T> choices, T current, Func<T, string> label,
+        Func<T, string> name, Action<T> select) where T : struct
     {
         var list = new StackPanel { Spacing = 2 };
-        foreach (RealtimeModel model in MainViewModel.Models)
+        foreach (var choice in choices)
         {
-            bool selected = Model.SelectedModel == model;
-            var modelInfo = XmaxClient.GetModelInfo(model);
-            var row = new Grid(); row.Children.Add(Theme.Text(modelInfo.DisplayName, 13, selected ? "#2F46E2" : "#111318"));
+            bool selected = current.Equals(choice);
+            var row = new Grid(); row.Children.Add(Theme.Text(label(choice), 13, selected ? "#2F46E2" : "#111318"));
             if (selected) { var check = Theme.Text("✓", 13, "#2F46E2"); check.FontFamily = new("Segoe UI Symbol"); check.HorizontalAlignment = HorizontalAlignment.Right; row.Children.Add(check); }
             var option = new Button { Template = Theme.ButtonTemplate, Content = row, Height = 36, Background = Theme.Brush(selected ? "#EEF1FF" : "#00FFFFFF"), BorderThickness = new(0), CornerRadius = new(8), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new(10, 0, 10, 0) };
-            AutomationProperties.SetName(option, modelInfo.Identifier);
-            option.Click += (_, _) => { Model.SelectedModel = model; ClosePopups(); }; list.Children.Add(option);
+            AutomationProperties.SetName(option, name(choice));
+            option.Click += (_, _) => { select(choice); ClosePopups(); }; list.Children.Add(option);
         }
-        OpenPopup(modelButton, list, 256, 7);
+        OpenPopup(anchor, list, 256, 7);
     }
     private void OpenKey()
     {

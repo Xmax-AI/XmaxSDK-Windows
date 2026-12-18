@@ -81,6 +81,13 @@ QString ms(double n) {
 } // namespace
 XLabController::XLabController(bool uiPreview, bool sessionPreview, QObject* parent)
     : QObject(parent), preview(uiPreview) {
+    const auto transports = providers();
+    if (!transports.isEmpty()) {
+        provider_ = transports.first().toMap().value("id").toString();
+        for (const auto& option : transports)
+            if (option.toMap().value("id").toString() == "vertc")
+                provider_ = "vertc";
+    }
     key_ = preview ? QString() : QSettings().value("xmax.xlab.apiKey").toString();
     camera_id_ = preview ? QString() : QSettings().value("xmax.xlab.cameraId").toString();
     video_mirrored_ = preview || QSettings().value("xmax.xlab.videoMirrored", true).toBool();
@@ -160,6 +167,36 @@ QVariantList XLabController::models() const {
     }
     return result;
 }
+QVariantList XLabController::providers() const {
+    QVariantList result;
+    for (auto provider : xmax::supported_rtc_providers(xmax::model_identifier(model_))) {
+        const auto name = provider == xmax::RtcProvider::vertc ? "VeRTC" :
+                          provider == xmax::RtcProvider::trtc ? "TRTC" : "Agora";
+        result.append(QVariantMap{{"id", QString::fromUtf8(xmax::provider_identifier(provider))},
+                                  {"name", QString::fromUtf8(name)}});
+    }
+    return result;
+}
+
+QString XLabController::providerDisplayName() const {
+    for (const auto& option : providers())
+        if (option.toMap().value("id").toString() == provider_)
+            return option.toMap().value("name").toString();
+    return {};
+}
+
+void XLabController::setProvider(const QString& provider) {
+    if (active || busy || provider == provider_)
+        return;
+    for (const auto& option : providers()) {
+        if (option.toMap().value("id").toString() == provider) {
+            provider_ = provider;
+            emit changed();
+            return;
+        }
+    }
+}
+
 QString XLabController::cameraName() const {
     for (const auto& entry : cameras_) {
         const auto camera = entry.toMap();
@@ -305,7 +342,8 @@ void XLabController::start() {
     xmax_client_config config{sizeof(config), XMAX_ABI_VERSION, key.constData(), xmax::model_identifier(model_), 15000};
     error = sdkError(xmax_client_create(&config, &handles->client));
     if (error.isEmpty())
-        error = sdkError(handles->create_realtime());
+        error = sdkError(handles->create_realtime(xmax::model_identifier(model_),
+                                                  provider_.isEmpty() ? nullptr : provider_.toUtf8().constData()));
     int32_t available = 0;
     if (error.isEmpty())
         error = sdkError(xmax_client_has_rtc(handles->client, &available));
