@@ -34,7 +34,7 @@ void StreamController::allocate() {
     encoding_.provider(rtc->provider());
     {
         std::lock_guard<std::mutex> lock(playback_mutex_);
-        rtc->set_remote_audio_volume(volume_);
+        rtc->set_remote_audio_volume(rtc->sdk_playback() ? 0.f : volume_);
         playback_rtc_.swap(rtc);
     }
 }
@@ -97,7 +97,7 @@ void StreamController::join(
         std::move(callbacks),
         cancel
     );
-    rtc_->observe_remote_media(remote_media_enabled_);
+    rtc_->observe_remote_media(remote_media_enabled_ || rtc_->sdk_playback());
     std::atomic_store(&media_rtc_, rtc_);
     XmaxLogger::write(
         LogCategory::Stream,
@@ -314,7 +314,7 @@ void StreamController::volume(
         "Volume must be between 0 and 1"
     );
     std::lock_guard<std::mutex> lock(playback_mutex_);
-    if (playback_rtc_)
+    if (playback_rtc_ && !playback_rtc_->sdk_playback())
         playback_rtc_->set_remote_audio_volume(value);
     volume_ = value;
 }

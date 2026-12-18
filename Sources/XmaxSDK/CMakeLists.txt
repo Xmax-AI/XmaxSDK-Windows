@@ -28,6 +28,7 @@ function(xmax_module name)
 endfunction()
 
 xmax_module(xmax_foundation
+  Foundation/Media/Audio/AudioRenderer.cpp
   Foundation/Logging/XmaxLogger.cpp
   Foundation/RTC/RtcFactory.cpp
   Foundation/RTC/RtcStatsLogger.cpp
@@ -131,7 +132,9 @@ xmax_module(xmax_media
   Media/Camera/CameraController.cpp
 )
 target_link_libraries(xmax_media PUBLIC xmax_service)
-xmax_module(xmax_render Render/Video/RemoteVideoFramePipeline.cpp Render/Video/RemoteMediaFrameDispatcher.cpp
+xmax_module(xmax_render
+  Render/Playback/PlaybackTimeline.cpp Render/Playback/RealtimeMediaPlayer.cpp
+  Render/Video/RemoteVideoFramePipeline.cpp Render/Video/RemoteMediaFrameDispatcher.cpp
   Render/Video/ResultVideoColor.cpp
   Render/Beauty/RemoteVideoBeautyPipeline.cpp Render/Beauty/VideoBeautyProcessor.cpp)
 target_link_libraries(xmax_render PUBLIC xmax_service)
@@ -259,7 +262,7 @@ if(BUILD_TESTING)
   target_include_directories(xmax_layer_tests PRIVATE "${XMAX_SRC}" "${XMAX_JSON_INCLUDE_DIR}")
   target_link_libraries(xmax_layer_tests PRIVATE xmax_service xmax_stream xmax_media xmax_render)
   add_test(NAME layers COMMAND xmax_layer_tests)
-  foreach(suite IN ITEMS rtc_provider feature storage logging frame_conversion alignment realtime_extensions lifecycle camera_recovery camera_creation local_video video_beauty credit_balance signaling billing_heartbeat realtime_media_flow)
+  foreach(suite IN ITEMS playback rtc_provider feature storage logging frame_conversion alignment realtime_extensions lifecycle camera_recovery camera_creation local_video video_beauty credit_balance signaling billing_heartbeat realtime_media_flow)
     add_executable(xmax_${suite}_tests ${XMAX_REPO_ROOT}/Tests/XmaxSDKTests/${suite}_tests.cpp)
     target_include_directories(xmax_${suite}_tests PRIVATE "${XMAX_SRC}" "${XMAX_JSON_INCLUDE_DIR}")
     target_link_libraries(xmax_${suite}_tests PRIVATE xmax_core)

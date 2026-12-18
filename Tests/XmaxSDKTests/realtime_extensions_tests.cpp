@@ -654,6 +654,77 @@ struct ObservedRtc : FakeRtc {
     }
 };
 
+static void local_playback_bridge() {
+    struct PlayerRtc final : ObservedRtc {
+        bool sdk_playback() const noexcept override { return true; }
+    };
+    auto rtc = std::make_shared<PlayerRtc>();
+    auto native = new xmax_realtime_impl(std::make_unique<XmaxRealtimeManager>(api(), [rtc] { return rtc; }));
+    xmax::realtime controller(native);
+    controller.remote_video_beauty(std::nullopt);
+    controller.volume(.8f);
+    controller.prepare({640, 480, 30});
+    controller.connect(controller.local_stream());
+    CHECK(rtc->observing_media && rtc->remote_volume == 0 && controller.volume() == .8f);
+    rtc->callbacks.frame(video());
+    controller.volume(0);
+    eventually([&] {
+        auto frame = native->session->acquire_frame();
+        return frame && frame->timestamp_us == 1000000;
+    });
+    controller.volume(1);
+    CHECK(rtc->remote_volume == 0);
+    controller.disconnect();
+    CHECK(!native->session->acquire_frame());
+}
+
+static void playback_bridge() {
+    auto rtc = std::make_shared<ObservedRtc>();
+    auto native = new xmax_realtime_impl(std::make_unique<XmaxRealtimeManager>(api(), [rtc] { return rtc; }));
+    xmax::realtime controller(native);
+    controller.remote_video_beauty(std::nullopt);
+    xmax_media_output_options options{sizeof(options), XMAX_AUDIO_TARGET_CUSTOM, nullptr, 1.f, 0, 1};
+    auto main = controller.create_media_output(options);
+    options.volume = 0;
+    auto muted = controller.create_media_output(options);
+    CHECK(!main.statistics().active);
+    controller.prepare({640, 480, 30});
+    controller.connect(controller.local_stream());
+    auto probe = std::make_shared<MediaProbe>();
+    controller.remote_media_listener([probe](xmax::media_frame frame) { probe->add(std::move(frame)); });
+    rtc->callbacks.audio(audio());
+    probe->wait(1);
+    controller.remote_media_listener({});
+    controller.volume(0);
+    CHECK(rtc->observing_media);
+    for (int i = 1; i < 40; ++i) rtc->callbacks.audio(audio(0));
+    rtc->callbacks.frame(video());
+    CHECK(main.statistics().stream_id == muted.statistics().stream_id);
+    int16_t samples[960]{};
+    xmax_media_audio_request request{};
+    request.struct_size = sizeof(request);
+    request.frames = 480;
+    request.sample_rate = 48000;
+    request.channels = 2;
+    request.first_sample_delay_us = 80000;
+    request.data = reinterpret_cast<uint8_t*>(samples);
+    request.capacity = sizeof(samples);
+    request.revision = main.statistics().revision;
+    main.render_audio(request);
+    CHECK(samples[480] > 0);
+    request.revision = muted.statistics().revision;
+    muted.render_audio(request);
+    CHECK(samples[480] == 0);
+    eventually([&] { return main.acquire_video().get() != nullptr; });
+    CHECK(muted.acquire_video().get() != nullptr);
+    CHECK(!main.acquire_video().get());
+    controller.disconnect();
+    CHECK(!main.statistics().active && !muted.statistics().active);
+    CHECK(!main.acquire_video().get());
+    controller.close();
+    CHECK(main.statistics().closed && muted.statistics().closed);
+}
+
 static void public_media_bridge() {
     auto rtc = std::make_shared<ObservedRtc>();
     auto probe = std::make_shared<MediaProbe>();
@@ -1064,6 +1135,8 @@ int main() {
         public_camera_creation_validation();
         destruction_with_inflight_source_reference();
         public_media_bridge();
+        local_playback_bridge();
+        playback_bridge();
         std::cout << "Realtime request replacement, quality options, external failures and remote media output passed\n";
         return 0;
     } catch (const std::exception& error) {

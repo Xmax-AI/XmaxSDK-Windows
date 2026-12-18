@@ -315,6 +315,7 @@ void RemoteMediaFrameDispatcher::bind(
     state_->reset();
     state_->token = token;
     state_->stream_id = ++next_stream_id;
+    player.bind(state_->stream_id);
 }
 
 /**
@@ -330,6 +331,7 @@ void RemoteMediaFrameDispatcher::unbind(
         return;
     state_->token = token;
     state_->stream_id = 0;
+    player.bind(0);
     state_->reset();
 }
 
@@ -344,7 +346,7 @@ void RemoteMediaFrameDispatcher::audio(
     uint64_t token
 ) {
     std::lock_guard<std::mutex> lock(state_->mutex);
-    if (!state_->stream_id || state_->token != token || !state_->listener || state_->stopping)
+    if (!state_->stream_id || state_->token != token || state_->stopping || (!state_->listener && !player.listening()))
         return;
 
     auto packet = std::make_shared<RemoteMediaFrame>();
@@ -355,6 +357,15 @@ void RemoteMediaFrameDispatcher::audio(
         discontinuous
     )) {
         state_->audio_discontinuous = true;
+        // A raw listener requires a source timestamp. A player can keep time by
+        // counting samples and anchoring an untimed first block to arrival.
+        if (frame.render_time_ms <= 0 && RemoteAudioTimeline::valid_pcm(frame)) {
+            frame.render_time_ms = 0;
+            packet->type = XMAX_MEDIA_AUDIO;
+            packet->stream_id = state_->stream_id;
+            packet->audio = std::move(frame);
+            player.submit(packet);
+        }
         return;
     }
     packet->type = XMAX_MEDIA_AUDIO;
@@ -362,7 +373,9 @@ void RemoteMediaFrameDispatcher::audio(
     packet->discontinuous = state_->audio_discontinuous || discontinuous;
     packet->duration = {frame.samples_per_channel, int32_t(frame.sample_rate)};
     packet->audio = std::move(frame);
-    state_->audio_discontinuous = !state_->enqueue(std::move(packet));
+    player.submit(packet);
+    if (state_->listener)
+        state_->audio_discontinuous = !state_->enqueue(std::move(packet));
 }
 
 /**
@@ -376,7 +389,7 @@ void RemoteMediaFrameDispatcher::video(
     uint64_t token
 ) {
     std::lock_guard<std::mutex> lock(state_->mutex);
-    if (!state_->stream_id || state_->token != token || !state_->listener || state_->stopping)
+    if (!state_->stream_id || state_->token != token || state_->stopping || (!state_->listener && !player.listening()))
         return;
     if (!frame || frame->timestamp_us < 0) {
         state_->video_discontinuous = true;
@@ -394,6 +407,8 @@ void RemoteMediaFrameDispatcher::video(
     state_->last_video_time = frame->timestamp_us;
     state_->last_video_format = format;
     packet->video = std::move(frame);
-    state_->video_discontinuous = !state_->enqueue(std::move(packet));
+    player.submit(packet);
+    if (state_->listener)
+        state_->video_discontinuous = !state_->enqueue(std::move(packet));
 }
 } // namespace xmax::detail

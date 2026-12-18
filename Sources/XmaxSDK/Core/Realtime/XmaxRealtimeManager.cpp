@@ -655,6 +655,10 @@ void XmaxRealtimeManager::connect_impl(
         XMAX_CANCELLED,
         "Operation cancelled"
     );
+    {
+        std::lock_guard guard(local_playback_);
+        render_.player().local(stream_.sdk_playback(), stream_.volume());
+    }
     render_.bind(epoch);
     timing_.begin_publication();
     media_.external().start(
@@ -825,6 +829,15 @@ void XmaxRealtimeManager::adaptive(
     );
 }
 
+std::shared_ptr<RealtimeMediaOutput> XmaxRealtimeManager::create_output(OutputOptions options) {
+    auto output = std::make_shared<RealtimeMediaOutput>(std::move(options));
+    lifecycle_.sync([&] {
+        stream_.observe_remote_media(true);
+        render_.player().add(output);
+    });
+    return output;
+}
+
 /**
  * Replaces the serialized remote audio/video listener, preserving playback and the current listener
  * if native audio observation cannot be enabled.
@@ -842,7 +855,7 @@ void XmaxRealtimeManager::media_listener(
             previous = render_.media_listener(std::move(listener));
         } else {
             previous = render_.media_listener({});
-            stream_.observe_remote_media(false);
+            stream_.observe_remote_media(render_.player().listening());
         }
     });
 }
@@ -912,6 +925,7 @@ Lifecycle::CleanupResult XmaxRealtimeManager::cleanup(
 
     if (close) {
         heartbeat_listener({});
+        render_.player().close_outputs();
         render_.close_beauty();
         media_.close();
         unbind_local();
@@ -960,7 +974,9 @@ void XmaxRealtimeManager::fail(
 void XmaxRealtimeManager::volume(
     float value
 ) {
+    std::lock_guard guard(local_playback_);
     stream_.volume(value);
+    render_.player().local(stream_.sdk_playback(), value);
 }
 
 /**

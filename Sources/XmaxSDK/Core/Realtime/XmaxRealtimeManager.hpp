@@ -357,6 +357,7 @@ class XmaxRealtimeManager {
      * @param[in] listener The owned-packet callback, or an empty function to discard queued output and stop
      * observation. An in-flight callback may finish after this method returns.
      */
+    std::shared_ptr<RealtimeMediaOutput> create_output(OutputOptions options);
     void media_listener(
         RemoteMediaListener listener
     );
@@ -558,6 +559,7 @@ class XmaxRealtimeManager {
      * The controller retaining the latest local preview and remote result frames.
      */
     RenderController render_;
+    std::mutex local_playback_;
 
     /**
      * The lifecycle-queue-owned mirror configuration, retained after disconnection.

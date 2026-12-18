@@ -52,6 +52,9 @@ internal sealed partial class XmaxRealtime
     /// </remarks>
     public Task<float> GetRemoteVolumeAsync() => operations.Run(GetVolume);
 
+    internal Task<RealtimeMediaOutput> CreateOutputAsync(MediaOutputOptions options, CancellationToken token) =>
+        operations.Run(native => RealtimeMediaOutput.Create(native, options, NotifyCallbackFault), token);
+
     private static unsafe float GetVolume(nint value)
     { float volume; NativeError.Check(NativeMethods.xmax_realtime_get_remote_volume(value, &volume)); return volume; }
 }

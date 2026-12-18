@@ -31,6 +31,13 @@ class RemoteAudioTimeline {
         sample_rate_ = channels_ = 0;
     }
 
+    static bool valid_pcm(const AudioFrame& frame) {
+        return frame.sample_rate >= 8000 && frame.sample_rate <= 192000 &&
+               frame.channels >= 1 && frame.channels <= 2 &&
+               frame.samples_per_channel >= 1 && frame.samples_per_channel <= 192000 &&
+               frame.data.size() == size_t(frame.samples_per_channel) * frame.channels * 2;
+    }
+
     /**
      * Resolves exact sample time, reanchoring on format changes or native clock differences over 100 ms.
      *
@@ -45,10 +52,7 @@ class RemoteAudioTimeline {
         xmax_media_time& time,
         bool& discontinuous
     ) {
-        if (frame.render_time_ms <= 0 || frame.sample_rate < 8000 || frame.sample_rate > 192000 ||
-            frame.channels < 1 || frame.channels > 2 || frame.samples_per_channel < 1 ||
-            frame.samples_per_channel > 192000 ||
-            frame.data.size() != size_t(frame.samples_per_channel) * frame.channels * 2 ||
+        if (frame.render_time_ms <= 0 || !valid_pcm(frame) ||
             frame.render_time_ms >
                 (std::numeric_limits<int64_t>::max() - int64_t(frame.samples_per_channel) * 1000) /
                     frame.sample_rate) {

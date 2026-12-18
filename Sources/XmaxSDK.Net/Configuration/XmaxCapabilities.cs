@@ -61,5 +61,8 @@ public enum XmaxCapabilities : ulong
     /// Microphone capture requests Windows acoustic echo cancellation.
     /// The active effect depends on the selected recording device and driver.
     /// </summary>
-    MicrophoneAec = 256
+    MicrophoneAec = 256,
+
+    /// <summary>Independent synchronized playback destinations.</summary>
+    MediaOutput = 512
 }

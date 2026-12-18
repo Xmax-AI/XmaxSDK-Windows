@@ -590,6 +590,8 @@ class AgoraRtcManager final : public RtcManaging,
         wait(true, cancel, deadline);
     }
 
+    bool sdk_playback() const noexcept override { return true; }
+
     /** Identifies the native channel transport. */
     RtcProvider provider() const noexcept override {
         return RtcProvider::agora;

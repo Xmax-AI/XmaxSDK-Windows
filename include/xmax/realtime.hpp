@@ -14,6 +14,7 @@
 #include "error.hpp"
 #include "frame.hpp"
 #include "media_frame.hpp"
+#include "media_output.hpp"
 #include "external_frame_sink.hpp"
 #include <functional>
 #include <memory>
@@ -33,6 +34,13 @@ namespace xmax {
 class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
 
   public:
+
+    /** Adds a synchronized destination independent of the frame listener and local volume. */
+    media_output create_media_output(const xmax_media_output_options& options) const {
+        xmax_media_output value = nullptr;
+        check(xmax_realtime_create_media_output(get(), &options, &value));
+        return media_output(value);
+    }
 
     /** Takes ownership of a C realtime handle and assigns an identity to its media streams. */
     explicit realtime(xmax_realtime handle = nullptr)

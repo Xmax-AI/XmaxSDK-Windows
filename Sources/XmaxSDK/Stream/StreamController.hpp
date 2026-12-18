@@ -199,6 +199,11 @@ class StreamController {
         return volume_;
     }
 
+    bool sdk_playback() const {
+        std::lock_guard<std::mutex> lock(playback_mutex_);
+        return playback_rtc_ && playback_rtc_->sdk_playback();
+    }
+
     /**
      * Stops generation while retaining the RTC connection.
      *
@@ -258,7 +263,7 @@ class StreamController {
         bool enabled
     ) {
         if (room_.joined())
-            rtc_->observe_remote_media(enabled);
+            rtc_->observe_remote_media(enabled || rtc_->sdk_playback());
         remote_media_enabled_ = enabled;
     }
 

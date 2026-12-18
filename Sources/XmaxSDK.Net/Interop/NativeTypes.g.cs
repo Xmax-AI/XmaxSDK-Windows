@@ -379,6 +379,53 @@ internal unsafe struct xmax_interaction_frame
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 8)]
+internal unsafe struct xmax_media_output_options
+{
+    public uint @struct_size;
+    public int @audio_target;
+    public byte* @device_id;
+    public float @volume;
+    public int @sync_offset_ms;
+    public int @video_enabled;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 8)]
+internal unsafe struct xmax_media_output_stats
+{
+    public uint @struct_size;
+    public int @closed;
+    public int @device_error;
+    public int @measured_clock;
+    public int @has_residual;
+    public int @active;
+    public ulong @stream_id;
+    public ulong @revision;
+    public long @audio_us;
+    public long @video_us;
+    public long @buffered_us;
+    public long @residual_us;
+    public ulong @skipped_video;
+    public ulong @concealed_frames;
+    public ulong @resets;
+    public fixed byte @device_id[1024];
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 8)]
+internal unsafe struct xmax_media_audio_request
+{
+    public uint @struct_size;
+    public uint @frames;
+    public uint @sample_rate;
+    public uint @channels;
+    public long @first_sample_delay_us;
+    public ulong @revision;
+    public int @measured;
+    public byte* @data;
+    public nuint @capacity;
+    public long @presentation_us;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 8)]
 internal unsafe struct xmax_heartbeat_listener
 {
     public uint @struct_size;

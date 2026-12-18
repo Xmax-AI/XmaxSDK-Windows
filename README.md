@@ -226,6 +226,37 @@ videoView.RemoteTrack = resultStream.VideoTrack;
 await realtime.CloseAsync();
 ```
 
+### Synchronized playback on Windows
+
+The realtime controller owns local audio playback. Attach the result video track to your view as usual. Call `await realtime.SetRemoteVolumeAsync(1f)` to enable local monitoring. It starts muted. The video view can be detached without stopping audio.
+
+For a second destination, choose a **playback** endpoint from `await MediaDevices.ListAudioOutputDevicesAsync()`. Pass the selected endpoint ID and your video callback to the following helper. Keep the returned handle alive for as long as that output is needed.
+
+```csharp
+static async Task<RealtimeMediaOutput> OpenMeetingOutputAsync(
+    IXmaxRealtimeManaging realtime, string endpointId, Action<RealtimeVideoFrame> publish)
+{
+    return await realtime.CreateMediaOutputAsync(new MediaOutputOptions
+    {
+        Audio = AudioTarget.Device(endpointId),
+        Volume = 1f,
+        SyncOffsetMilliseconds = 0,
+        OnVideoFrame = frame =>
+        {
+            using (frame) publish(frame);
+        }
+    });
+}
+```
+
+Use `await using` for the handle. The callback runs on a worker and receives the latest due frame. Copy any pixels needed after the callback returns. Keep the callback short. Use `SetRemoteMediaFrameListenerAsync` separately if you need the decoded media for analysis or recording.
+
+- Each output has independent gain and buffering. Pass a new options record to `UpdateAsync` to change settings. Positive offsets delay audio, negative offsets delay video, up to 5000 ms in either direction.
+- `AudioTarget.None` selects video only. `AudioTarget.SystemDefault` follows system changes. An explicitly selected device never falls back to the speakers. Initial device errors fail creation. During playback, monitor `StatusChanged` for `AudioUnavailable`.
+- `GetStatistics()` distinguishes measured device position from estimates. Its sync error measures video delivery against the output clock, excluding downstream rendering and network latency.
+- Disconnecting clears buffered data. The output can follow a new result stream until disposed or the controller is closed. After `CloseAsync`, create new outputs.
+- Native consumers can use `xmax::realtime::create_media_output` and poll `acquire_video()`. Custom audio engines can pull PCM with `render_audio()` or implement `IAudioPlaybackSink` in .NET.
+
 <br>
 
 ## Dependencies

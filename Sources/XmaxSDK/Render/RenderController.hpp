@@ -92,7 +92,7 @@ class RenderController {
     std::shared_ptr<Frame> acquire_result(uint64_t track, uint64_t& content_revision) {
         std::lock_guard<std::mutex> lock(result_binding_);
         content_revision = result_revision_;
-        return acquire_frame(track);
+        return take_result(track);
     }
 
     /**
@@ -138,10 +138,11 @@ class RenderController {
         return output_.listener(std::move(listener));
     }
 
-    /**
-     * Drains application media delivery while the lifecycle executor still accepts callback reentry.
-     */
+    RealtimeMediaPlayer& player() { return output_.player; }
+
+    /** Drain application delivery while the lifecycle executor still accepts callback reentry. */
     void shutdown_output() {
+        output_.player.close_outputs();
         beauty_.shutdown();
         output_.shutdown();
     }
@@ -152,12 +153,24 @@ class RenderController {
      * @return A frame that retains its pixels, or an empty object if no new frame is available.
      */
     std::shared_ptr<Frame> acquire_frame(uint64_t revision = 0) {
+        std::lock_guard<std::mutex> lock(result_binding_);
+        return take_result(revision);
+    }
+
+  private:
+    std::shared_ptr<Frame> take_result(uint64_t revision) {
+        if (!result_bound_ || (revision && revision - 1 != result_token_)) return {};
         auto frame = remote_.acquire(revision);
+        if (output_.player.local_enabled()) {
+            auto due = output_.player.local_video();
+            frame = due ? due->video : nullptr;
+        }
         if (frame)
             frame->presentation_mirrored = remote_mirrored_.load();
         return frame;
     }
 
+  public:
     /**
      * Enables local preview delivery for a media revision.
      *

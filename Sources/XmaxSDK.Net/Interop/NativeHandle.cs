@@ -2,7 +2,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Xmax.SDK.Interop;
 
-internal enum HandleKind { Client, Realtime, Storage, Frame, CameraList, UploadedFile, String, ExternalSink, MediaFrame }
+internal enum HandleKind { Client, Realtime, Storage, Frame, CameraList, UploadedFile, String, ExternalSink, MediaFrame, MediaOutput }
 
 internal sealed class NativeHandle : SafeHandleZeroOrMinusOneIsInvalid
 {
@@ -20,6 +20,7 @@ internal sealed class NativeHandle : SafeHandleZeroOrMinusOneIsInvalid
             case HandleKind.UploadedFile: NativeMethods.xmax_uploaded_file_release(handle); break;
             case HandleKind.String: NativeMethods.xmax_string_release(handle); break;
             case HandleKind.ExternalSink: NativeMethods.xmax_external_frame_sink_release(handle); break;
+            case HandleKind.MediaOutput: NativeMethods.xmax_media_output_release(handle); break;
             case HandleKind.MediaFrame: NativeMethods.xmax_media_frame_release(handle); break;
         }
         return true;

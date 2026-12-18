@@ -303,6 +303,27 @@ internal static unsafe partial class NativeMethods
     internal static partial int xmax_realtime_set_remote_media_frame_listener(nint @realtime, xmax_remote_media_listener* @listener);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int xmax_media_list_audio_outputs(nint* @devices);
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int xmax_realtime_create_media_output(nint @realtime, xmax_media_output_options* @options, nint* @output);
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int xmax_media_output_update(nint @output, xmax_media_output_options* @options);
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int xmax_media_output_acquire_video(nint @output, nint* @frame);
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int xmax_media_output_render_audio(nint @output, xmax_media_audio_request* @request);
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int xmax_media_output_get_stats(nint @output, xmax_media_output_stats* @stats);
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void xmax_media_output_release(nint @output);
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int xmax_realtime_set_heartbeat_listener(nint @realtime, xmax_heartbeat_listener* @listener);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

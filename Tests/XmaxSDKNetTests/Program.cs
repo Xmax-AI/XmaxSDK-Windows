@@ -805,6 +805,29 @@ try
         await task;
         Check(handle.IsClosed, "native handle was not released");
     });
+    await Test("managed playback outputs coexist with observation and close independently", async () =>
+    {
+        using var client = new XmaxClient();
+        await using var realtime = client.CreateRealtimeManager();
+        await realtime.SetRemoteVolumeAsync(.37f);
+        await realtime.SetRemoteMediaFrameListenerAsync(frame => frame.Dispose());
+        var options = new MediaOutputOptions { OnVideoFrame = frame => frame.Dispose() };
+        await using var first = await realtime.CreateMediaOutputAsync(options);
+        await using var second = await realtime.CreateMediaOutputAsync(options);
+        Check(first.GetStatistics().Status == MediaOutputStatus.Waiting, "unexpected media before connection");
+        await first.UpdateAsync(options with { SyncOffsetMilliseconds = -100, Volume = 0 });
+        await ThrowsAsync<XmaxException>(() => first.UpdateAsync(options with { Volume = -1 }));
+        await ThrowsAsync<XmaxException>(() => first.UpdateAsync(options with { Audio = AudioTarget.Device("invalid-test-endpoint") }));
+        await ThrowsAsync<XmaxException>(() => realtime.CreateMediaOutputAsync(new MediaOutputOptions()));
+        await realtime.SetRemoteMediaFrameListenerAsync(null);
+        await first.DisposeAsync();
+        Check(first.Status == MediaOutputStatus.Closed && second.Status == MediaOutputStatus.Waiting, "independent disposal");
+        Check(await realtime.GetRemoteVolumeAsync() == .37f, "local volume changed");
+        var endpoints = await MediaDevices.ListAudioOutputDevicesAsync();
+        Check(endpoints.All(e => !string.IsNullOrEmpty(e.Id)), "missing render ID");
+        await realtime.CloseAsync();
+        Check(second.GetStatistics().Status == MediaOutputStatus.Closed, "close did not invalidate output");
+    });
     await Test("remote callback registration survives GC and supports replacement", async () =>
     {
         using var client = new XmaxClient();

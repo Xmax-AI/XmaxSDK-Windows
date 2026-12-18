@@ -11,6 +11,7 @@
 #pragma once
 #include "Foundation/Media/RemoteMediaFrame.hpp"
 #include <thread>
+#include "Render/Playback/RealtimeMediaPlayer.hpp"
 
 namespace xmax::detail {
 
@@ -20,6 +21,7 @@ namespace xmax::detail {
 class RemoteMediaFrameDispatcher {
 
   public:
+    RealtimeMediaPlayer player;
 
     /**
      * Starts a serial output worker with limits covering queued packets and an in-flight callback.
