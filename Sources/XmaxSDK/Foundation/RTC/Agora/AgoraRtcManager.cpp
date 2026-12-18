@@ -407,8 +407,10 @@ class AgoraRtcManager final : public RtcManaging,
             engine_->setVideoEncoderConfiguration(encoder),
             "setVideoEncoderConfiguration"
         );
+        // The SDK consumes pre-mix PCM. Mute the final native mix before joining,
+        // even while the result UID is unknown or being replaced.
         check_rtc(
-            engine_->adjustPlaybackSignalVolume(100),
+            engine_->adjustPlaybackSignalVolume(0),
             "adjustPlaybackSignalVolume"
         );
 

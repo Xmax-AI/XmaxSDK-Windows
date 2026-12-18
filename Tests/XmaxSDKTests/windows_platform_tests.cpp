@@ -31,6 +31,18 @@
 static void verify_microphone_effects() {
     using namespace xmax::detail;
     using namespace xmax::detail::microphone;
+    struct Control {
+        int calls = 0;
+        HRESULT SetEchoCancellationRenderEndpoint(const wchar_t* id) {
+            ++calls;
+            return id && std::wstring(id) == L"unavailable" ? E_FAIL : S_OK;
+        }
+    } control;
+    std::wstring bound;
+    CHECK(select_reference(control, L"speakers", bound) && bound == L"speakers");
+    CHECK(select_reference(control, L"speakers", bound) && control.calls == 1);
+    CHECK(select_reference(control, L"headset", bound) && control.calls == 2);
+    CHECK(!select_reference(control, L"unavailable", bound) && bound.empty() && control.calls == 4);
     int attempts = 0;
     CHECK(open_with_fallback([&](bool communications) {
         ++attempts;

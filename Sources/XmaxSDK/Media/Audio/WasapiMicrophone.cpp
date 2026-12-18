@@ -121,8 +121,10 @@ class CaptureSession {
         UINT32 buffer_frames = 0;
         check_microphone(audio_->GetBufferSize(&buffer_frames), "Read microphone buffer size");
         samples_.resize(buffer_frames);
-        // Leave the render reference to Windows. The meeting audio may come from another app.
         const auto echo = microphone::configure_stream(*audio_.Get(), communications);
+        // The meeting app renders to the default speakers. The SDK may also
+        // render to a virtual cable, which must not become the echo reference.
+        if (communications) reference_.attach(*audio_.Get());
         check_microphone(audio_->Start(), "Start microphone capture");
         XmaxLogger::write(LogCategory::Media, XMAX_LOG_INFO, [&](auto language) {
             const char* state = "unknown";
@@ -133,11 +135,14 @@ class CaptureSession {
                 case microphone::EchoState::Unknown: break;
             }
             return XmaxLogger::localized(language, "麦克风采集", "Microphone capture") +
-                " mode=" + (communications ? "communications" : "default") + " AEC=" + state;
+                " mode=" + (communications ? "communications" : "default") + " AEC=" + state +
+                " reference=" + (reference_.bound() ? "default-speaker" : "automatic");
         });
     }
 
     ~CaptureSession() { audio_->Stop(); }
+
+    void refresh_reference() { reference_.refresh(); }
 
     HANDLE ready_event() const noexcept { return ready_.get(); }
 
@@ -179,6 +184,7 @@ class CaptureSession {
     Microsoft::WRL::ComPtr<IAudioCaptureClient> capture_;
     std::vector<int16_t> samples_;
     Packetizer output_;
+    microphone::SpeakerReference reference_;
 };
 
 } // namespace
@@ -216,8 +222,12 @@ WasapiMicrophone::WasapiMicrophone(const std::string& device, Packet packet, Lev
                 if (ready_event == WAIT_OBJECT_0)
                     break;
                 require(ready_event != WAIT_FAILED, XMAX_MEDIA_ERROR, "Cannot wait for microphone capture");
-                if (follows_default && (!session || Clock::now() >= route_check)) {
+                const bool check_route = !session || Clock::now() >= route_check;
+                if (check_route) {
                     route_check = Clock::now() + std::chrono::milliseconds(500);
+                    if (session) session->refresh_reference();
+                }
+                if (follows_default && check_route) {
                     try {
                         auto current = default_recording_endpoint_id();
                         if (current != selected) {
