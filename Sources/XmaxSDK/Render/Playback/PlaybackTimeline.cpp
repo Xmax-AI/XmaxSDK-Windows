@@ -29,8 +29,12 @@ void PlaybackTimeline::reset() {
     video_bytes_ = audio_bytes_ = 0;
     if (anchored_) ++stats_.resets;
     anchored_ = have_audio_ = false;
+    late_audio_ = late_video_ = {};
+    added_buffer_ = 0;
+    submitted_until_ = -1;
     next_source_.reset();
     last_source_ = -1;
+    source_correction_ = 0;
     last_video_ = -1;
     stats_.audio_us = stats_.video_us = -1;
     stats_.have_residual = false;
@@ -42,6 +46,8 @@ void PlaybackTimeline::reset() {
 void PlaybackTimeline::offset(int ms) {
     if (ms * 1000LL == offset_us_) return;
     offset_us_ = ms * 1000LL;
+    late_audio_ = late_video_ = {};
+    submitted_until_ = -1;
     // Keep queued source frames. A configuration change invalidates only the mapping to
     // samples already submitted to this destination, never the other destinations.
     cursor_.reset();
@@ -56,6 +62,34 @@ void PlaybackTimeline::pop_video() {
 void PlaybackTimeline::pop_audio() {
     audio_bytes_ -= audio_.front().frame->byte_size();
     audio_.pop_front();
+}
+
+void PlaybackTimeline::observe_arrival(bool video, int64_t pts, int64_t now) {
+    // A constant delay in one track (e.g. decoding or beauty processing) can
+    // exceed the startup buffer. Clock-rate correction alone cannot fix that.
+    // Rebase both tracks together only for sustained lateness, never one hiccup.
+    constexpr int64_t extra_limit = 250000;
+    if (added_buffer_ >= extra_limit || (video && !have_audio_)) return;
+    auto& run = video ? late_video_ : late_audio_;
+    const auto lead = pts - media_at(now) + std::max<int64_t>(0, video ? -offset_us_ : offset_us_);
+    // Audio must arrive before the device's write deadline, not just before it is heard.
+    if (lead >= (video ? 0 : 40000)) {
+        run = {};
+        return;
+    }
+    if (!run.count || now - run.first > 500000) run = {0, now, lead};
+    run.best_lead = std::max(run.best_lead, lead);
+    if (++run.count < 4 || now - run.first < 30000) return;
+    const auto extra = std::min(extra_limit - added_buffer_, initial_buffer - run.best_lead);
+    start_ += extra;
+    added_buffer_ += extra;
+    late_audio_ = late_video_ = {};
+    // Never play a block twice if the old device queue already contained it.
+    if (cursor_) submitted_until_ = std::max(submitted_until_, *cursor_);
+    cursor_.reset();
+    previous_gain_ = 0;
+    stats_.have_residual = false;
+    ++stats_.resets;
 }
 
 void PlaybackTimeline::push(PlaybackPacket packet, int64_t now) {
@@ -92,28 +126,44 @@ void PlaybackTimeline::push(PlaybackPacket packet, int64_t now) {
             pop_video();
             ++stats_.skipped_video;
         }
+        observe_arrival(true, pts, now);
         video_bytes_ += bytes;
         video_.push_back({std::move(packet), pts});
     } else {
         if (bytes > audio_limit) return;
-        // Batched RTC callbacks can share a millisecond timestamp. Advance by
-        // the exact sample count while allowing a true gap to keep its length.
+        // Millisecond RTC stamps jitter even with a complete PCM stream. Keep
+        // adjacent sample blocks contiguous. Slowly absorb sustained source-rate
+        // error, but preserve an actual gap instead of compressing missing time.
         const auto stamp = pts;
+        double correction = 0;
         if (next_source_) {
-            const double difference = double(pts) - *next_source_;
-            if (std::abs(difference) <= 2000 || (stamp == last_source_ && std::abs(difference) <= 100000))
+            const double error = double(pts) - *next_source_;
+            const bool batch = stamp == last_source_ && std::abs(error) <= 100000;
+            const auto step_error = stamp - last_source_ - last_duration_;
+            const bool continuous = std::abs(error) <= 5000 ||
+                (std::abs(error) <= 20000 && std::abs(step_error) <= last_duration_ / 2);
+            if (batch || continuous) {
                 pts = int64_t(std::llround(*next_source_));
-            else
+                // Ignore +/-3 ms quantization. Limit source correction to 1%.
+                const double phase = batch ? 0. : error - std::clamp(error, -3000., 3000.);
+                const double target = std::clamp(phase / 1000000., -.01, .01);
+                correction = source_correction_ + .08 * (target - source_correction_);
+            } else {
+                if (!audio_.empty() && pts <= audio_.back().pts) return;
                 next_source_.reset();
+            }
         }
         if (!audio_.empty() && pts <= audio_.back().pts) return;
         last_source_ = stamp;
-        next_source_ = next_source_.value_or(double(pts)) +
-                       packet->audio.samples_per_channel * 1000000. / packet->audio.sample_rate;
+        last_duration_ = duration(packet->audio);
+        source_correction_ = correction;
+        const double period = packet->audio.samples_per_channel * 1000000. / packet->audio.sample_rate;
+        next_source_ = next_source_.value_or(double(pts)) + period * (1. + correction);
         while (!audio_.empty() && (audio_.size() >= 2048 || audio_bytes_ + bytes > audio_limit))
             pop_audio();
+        observe_arrival(false, pts, now);
         audio_bytes_ += bytes;
-        audio_.push_back({std::move(packet), pts});
+        audio_.push_back({std::move(packet), pts, int64_t(std::llround(*next_source_))});
         have_audio_ = true;
     }
 }
@@ -164,7 +214,8 @@ int64_t PlaybackTimeline::render(int16_t* dest, int frames, int rate, int channe
     device_until_ = first_audible + int64_t(frames) * 1000000 / rate;
     for (int i = 0; i < frames; ++i, *cursor_ += step) {
         const double at = *cursor_;
-        while (!audio_.empty() && (at >= audio_.front().pts + duration(audio_.front().frame->audio) ||
+        if (at < submitted_until_) continue;
+        while (!audio_.empty() && (at >= audio_.front().end ||
                (audio_.size() > 1 && at >= audio_[1].pts))) pop_audio();
         if (audio_.empty() || at < audio_.front().pts) {
             if (at >= origin_) ++stats_.concealed_frames;
@@ -172,10 +223,10 @@ int64_t PlaybackTimeline::render(int16_t* dest, int frames, int rate, int channe
             continue;
         }
         const auto& a = audio_.front().frame->audio;
-        const double pos = (at - audio_.front().pts) * a.sample_rate / 1000000.;
+        const auto end = audio_.front().end;
+        const double pos = (at - audio_.front().pts) * a.samples_per_channel / (end - audio_.front().pts);
         const auto index = std::min(uint32_t(pos), a.samples_per_channel - 1);
         const double fraction = std::min(1., pos - index);
-        const int64_t end = audio_.front().pts + duration(a);
         const auto* following = audio_.size() > 1 && std::abs(audio_[1].pts - end) <= 1
                               ? &audio_[1].frame->audio : nullptr;
         previous_gain_ = std::min(1., previous_gain_ + step / fade_us);
@@ -195,7 +246,7 @@ PlaybackMetrics PlaybackTimeline::metrics(int64_t now) const {
     auto result = stats_;
     if (cursor_) result.audio_us = audio_at(now);
     if (!audio_.empty())
-        result.buffered_us = std::max<int64_t>(0, audio_.back().pts + duration(audio_.back().frame->audio) - audio_at(now));
+        result.buffered_us = std::max<int64_t>(0, audio_.back().end - audio_at(now));
     return result;
 }
 } // namespace xmax::detail

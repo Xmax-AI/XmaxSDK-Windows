@@ -1,5 +1,6 @@
 #include "Render/Playback/RealtimeMediaPlayer.hpp"
 #include "Foundation/Media/Audio/AudioRenderer.hpp"
+#include "Foundation/Logging/XmaxLogger.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -238,6 +239,20 @@ void RealtimeMediaPlayer::submit(const PlaybackPacket& packet) {
 
 PlaybackPacket RealtimeMediaPlayer::local_video() {
     std::lock_guard lock(gate_);
-    return local_ ? local_->video() : nullptr;
+    auto frame = local_ ? local_->video() : nullptr;
+    if (frame && XmaxLogger::is_enabled(XMAX_LOG_PERFORMANCE)) {
+        const auto s = local_->stats();
+        // Timing only. No endpoint identifiers, pixels, or samples in diagnostics.
+        XmaxLogger::write(LogCategory::Render, XMAX_LOG_DEBUG, [&](auto) {
+            return std::string("Local playback valid=") + std::to_string(s.has_residual) +
+                   " skew_us=" + std::to_string(s.residual_us) +
+                   " measured=" + std::to_string(s.measured_clock) +
+                   " buffered_us=" + std::to_string(s.buffered_us) +
+                   " concealed=" + std::to_string(s.concealed_frames) +
+                   " skipped=" + std::to_string(s.skipped_video) +
+                   " resets=" + std::to_string(s.resets);
+        }, XMAX_LOG_PERFORMANCE);
+    }
+    return frame;
 }
 } // namespace xmax::detail

@@ -57,6 +57,7 @@ public sealed partial class XmaxRealtimeVideoView : Grid
     private Stream? pixels;
 
     private VideoFramePump? pump;
+    private RealtimeVideoTrack? resultTrack;
     private ulong contentRevision;
     private readonly XmaxTrajectoryOverlay trajectory;
 
@@ -171,7 +172,12 @@ public sealed partial class XmaxRealtimeVideoView : Grid
         if (Track is RealtimeVideoTrack { IsRemote: false } track)
             _ = ConfirmPreviewAsync(track);
         if (!IsLoaded || Track is null) return;
-        pump = new(Track, error => DispatcherQueue.TryEnqueue(() => PlaybackFailed?.Invoke(error)));
+        // The synchronized result is already a nonblocking, latest-due mailbox.
+        // Choose its frame at the UI render tick, not on an earlier polling tick.
+        if (Track.IsRemote)
+            resultTrack = Track;
+        else
+            pump = new(Track, error => DispatcherQueue.TryEnqueue(() => PlaybackFailed?.Invoke(error)));
         CompositionTarget.Rendering += RenderFrame;
     }
 
@@ -188,22 +194,26 @@ public sealed partial class XmaxRealtimeVideoView : Grid
     private void Stop()
     {
         CompositionTarget.Rendering -= RenderFrame;
+        resultTrack = null;
         var previous = pump; pump = null;
         if (previous is not null) _ = previous.DisposeAsync();
     }
 
     private unsafe void RenderFrame(object? sender, object args)
     {
-        if (pump is null) return;
-        using var frame = pump.Frames.Take(out var revision);
-        if (revision != contentRevision)
-        {
-            contentRevision = revision;
-            ClearPresentation();
-        }
-        if (frame is null) return;
+        if (pump is null && resultTrack is null) return;
         try
         {
+            ulong revision;
+            using var frame = resultTrack is { } result
+                ? result.TryAcquireFrame(out revision)
+                : pump!.Frames.Take(out revision);
+            if (revision != contentRevision)
+            {
+                contentRevision = revision;
+                ClearPresentation();
+            }
+            if (frame is null) return;
             int width = checked((int)frame.Width), height = checked((int)frame.Height), rowBytes = checked(width * 4);
             if (bitmap is null || bitmap.PixelWidth != width || bitmap.PixelHeight != height)
             {

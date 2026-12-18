@@ -94,6 +94,57 @@ void clock_drift(int ppm, int offset_ms) {
               << errors[errors.size() * 95 / 100] << " us\n";
 }
 
+// A burst of processing or RTC buffering can leave either track consistently
+// behind its peer. A shared playout deadline must recover without a fixed skew.
+void delayed_track(bool audio_late, bool transient) {
+    PlaybackTimeline timeline;
+    int16_t pcm[960];
+    int audible = 0, frames = 0;
+    int64_t maximum_error = 0;
+    for (int tick = 0; tick < 600; ++tick) {
+        int lag = transient ? (tick == 200 ? 14 : 0) : 14;
+        int audio_index = tick - (audio_late ? lag : 0);
+        int video_index = tick - (audio_late ? 0 : lag);
+        const auto now = tick * 10000LL;
+        if (audio_index >= 0) timeline.push(sound(audio_index), now);
+        if (video_index >= 0 && video_index % 3 == 0)
+            timeline.push(image(first + video_index * 10000LL), now);
+        timeline.render(pcm, 480, 48000, 2, 1.f, now + 30000);
+        auto video = timeline.video(now);
+        if (tick < 100) continue;
+        if (pcm[480]) ++audible;
+        if (video) {
+            ++frames;
+            int64_t error = video->video->timestamp_us - timeline.metrics(now).audio_us;
+            maximum_error = std::max(maximum_error, std::abs(error));
+        }
+    }
+    std::cout << (audio_late ? "Audio" : "Video") << " late, audible blocks " << audible
+              << ", due frames " << frames << ", max error " << maximum_error << " us\n";
+    CHECK(audible >= 498 && frames >= 160 && maximum_error < 30000);
+    CHECK(timeline.metrics(6000000).resets == (transient ? 0u : 1u));
+}
+
+void rtc_jitter(int drift_per_block) {
+    PlaybackTimeline timeline;
+    int16_t pcm[960];
+    int jitter[] = {0, 1, 3, 1, 0, -1, -3, -1};
+    int quiet = 0;
+    for (int i = 0; i < 2500; ++i) {
+        auto packet = std::make_shared<RemoteMediaFrame>(*sound(i));
+        packet->audio.render_time_ms += jitter[i % 8] + int64_t(i) * drift_per_block / 1000;
+        const int64_t now = int64_t(i) * (10000 + drift_per_block);
+        timeline.push(packet, now);
+        timeline.render(pcm, 480, 48000, 2, 1.f, now + 30000);
+        if (i > 10 && std::any_of(pcm, pcm + 960, [](auto v) { return v == 0; })) ++quiet;
+    }
+    auto stats = timeline.metrics(2500LL * (10000 + drift_per_block));
+    std::cout << "RTC jitter, us drift/block " << drift_per_block
+              << ", quiet blocks " << quiet << ", concealed " << stats.concealed_frames << "\n";
+    CHECK(quiet == 0 && stats.concealed_frames == 0 && stats.resets == 0);
+    CHECK(stats.buffered_us >= 65000 && stats.buffered_us <= 95000);
+}
+
 void change_offset() {
     PlaybackTimeline meeting, local;
     int16_t pcm[960];
@@ -198,6 +249,12 @@ int main(int argc, char** argv) {
         timing(0, true);
         clock_drift(100, 100);
         clock_drift(-100, -100);
+        delayed_track(false, false);
+        delayed_track(true, false);
+        delayed_track(true, true);
+        rtc_jitter(0);
+        rtc_jitter(10);
+        rtc_jitter(-10);
         change_offset();
         outputs();
         std::cout << "Playback timing and isolation passed\n";
