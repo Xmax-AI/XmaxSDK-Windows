@@ -1,4 +1,5 @@
 #include "Render/Playback/RealtimeMediaPlayer.hpp"
+#include "Foundation/Media/Audio/AudioRenderer.hpp"
 #include "Render/Video/RemoteMediaFrameDispatcher.hpp"
 #include "TestSupport.hpp"
 #include <cmath>
@@ -145,6 +146,59 @@ void rtc_jitter(int drift_per_block) {
     CHECK(stats.buffered_us >= 65000 && stats.buffered_us <= 95000);
 }
 
+void presentation_clock() {
+    AudioPresentationClock clock;
+    int64_t now = 1000000;
+    auto last = clock.schedule(now, 35000, 480, 48000);
+    CHECK(last == now + 35000);
+    for (int i = 0; i < 200; ++i) {
+        now += 10000;
+        auto first_sample = clock.schedule(now, i % 2 ? 20000 : 50000, 480, 48000);
+        CHECK(std::abs(first_sample - last - 10000) <= 400);
+        last = first_sample;
+    }
+    now += 150000;
+    CHECK(clock.schedule(now, 0, 441, 44100) == now);
+    CHECK(clock.schedule(now + 10000, 85000, 441, 44100) == now + 95000);
+    CHECK(clock.schedule(now + 20000, 85000, 441, 44100) == now + 105000);
+}
+
+void video_adjustment_continuity() {
+    RealtimeMediaOutput out({XMAX_AUDIO_TARGET_CUSTOM});
+    out.bind(7);
+    const auto revision = out.stats().revision;
+    out.update({XMAX_AUDIO_TARGET_CUSTOM, {}, 1, -20});
+    CHECK(out.stats().revision == revision);
+    out.update({XMAX_AUDIO_TARGET_CUSTOM, {}, 1, -45});
+    out.update({XMAX_AUDIO_TARGET_CUSTOM});
+    CHECK(out.stats().revision == revision);
+    out.update({XMAX_AUDIO_TARGET_CUSTOM, {}, 1, 20});
+    CHECK(out.stats().revision != revision);
+
+    PlaybackTimeline adjusted, control;
+    int16_t a[960], b[960];
+    for (int i = 0; i < 160; ++i) {
+        const auto now = i * 10000LL;
+        if (i == 30) adjusted.offset(-25);
+        if (i == 70) adjusted.offset(-15);
+        if (i == 120) adjusted.offset(0);
+        for (auto* track : {&adjusted, &control}) {
+            track->push(sound(i), now);
+            track->push(image(first + now), now);
+        }
+        CHECK(adjusted.render(a, 480, 48000, 2, 1, now) ==
+              control.render(b, 480, 48000, 2, 1, now));
+        CHECK(std::memcmp(a, b, sizeof(a)) == 0);
+        auto frame = adjusted.video(now);
+        auto reference = control.video(now);
+        if (i == 50 || i == 90 || i == 145) {
+            CHECK(frame && reference);
+            const int64_t lag = i == 50 ? 30000 : i == 90 ? 20000 : 0;
+            CHECK(reference->video->timestamp_us - frame->video->timestamp_us == lag);
+        }
+    }
+}
+
 void change_offset() {
     PlaybackTimeline meeting, local;
     int16_t pcm[960];
@@ -255,6 +309,8 @@ int main(int argc, char** argv) {
         rtc_jitter(0);
         rtc_jitter(10);
         rtc_jitter(-10);
+        presentation_clock();
+        video_adjustment_continuity();
         change_offset();
         outputs();
         std::cout << "Playback timing and isolation passed\n";

@@ -74,8 +74,13 @@ void RealtimeMediaOutput::update(OutputOptions options) {
     if (switched || options.video != options_.video) reset_locked();
     if (options.offset != options_.offset || options.video != options_.video) {
         timeline_.offset(options.video ? options.offset : 0);
-        ++revision_;
-        wake_.notify_all();
+        // Revision invalidates queued audio and reopens WASAPI. Non-positive
+        // offsets only change video timing, even when restored to zero.
+        if (!switched && options.video == options_.video && options.video &&
+            (options.offset > 0 || options_.offset > 0)) {
+            ++revision_;
+            wake_.notify_all();
+        }
     }
     options_ = std::move(options);
 }

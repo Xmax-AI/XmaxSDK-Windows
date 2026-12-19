@@ -47,6 +47,7 @@ class WasapiRenderer final : public AudioRenderer {
     int rate_ = 0, channels_ = 0;
     UINT64 frequency_ = 0;
     int64_t written_ = 0;
+    AudioPresentationClock presentation_;
     bool started_ = false;
 
   public:
@@ -130,7 +131,8 @@ class WasapiRenderer final : public AudioRenderer {
         }
         BYTE* bytes = nullptr;
         check(renderer_->GetBuffer(count, &bytes));
-        if (!fill(reinterpret_cast<int16_t*>(bytes), int(count), rate_, channels_, now + delay, measured)) {
+        const auto first = presentation_.schedule(now, delay, count, rate_);
+        if (!fill(reinterpret_cast<int16_t*>(bytes), int(count), rate_, channels_, first, measured)) {
             renderer_->ReleaseBuffer(0, 0);
             return false;
         }

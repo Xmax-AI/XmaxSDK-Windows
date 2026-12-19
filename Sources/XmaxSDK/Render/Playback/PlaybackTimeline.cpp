@@ -45,14 +45,18 @@ void PlaybackTimeline::reset() {
 
 void PlaybackTimeline::offset(int ms) {
     if (ms * 1000LL == offset_us_) return;
+    const bool video_only = offset_us_ <= 0 && ms <= 0;
     offset_us_ = ms * 1000LL;
-    late_audio_ = late_video_ = {};
+    late_video_ = {};
+    stats_.have_residual = false;
+    // Moving a video deadline must not reset the PCM cursor, drift or gain.
+    if (video_only) return;
+    late_audio_ = {};
     submitted_until_ = -1;
     // Keep queued source frames. A configuration change invalidates only the mapping to
     // samples already submitted to this destination, never the other destinations.
     cursor_.reset();
     previous_gain_ = 0;
-    stats_.have_residual = false;
 }
 
 void PlaybackTimeline::pop_video() {
