@@ -18,10 +18,10 @@ internal static unsafe class RemoteMediaRegistration
 {
     private sealed record Context(Action<RealtimeMediaFrame> Receive, Action<Exception> Failure);
 
-    internal static void Set(nint realtime, Action<RealtimeMediaFrame>? listener, Action<Exception> failure)
+    internal static void Set(nint realtime, RealtimeMediaFrameDelivery delivery, Action<RealtimeMediaFrame>? listener, Action<Exception> failure)
     {
         if (listener is null)
-        { NativeError.Check(NativeMethods.xmax_realtime_set_remote_media_frame_listener(realtime, null)); return; }
+        { NativeError.Check(NativeMethods.xmax_realtime_set_remote_media_frame_listener_for_delivery(realtime, (int)delivery, null)); return; }
         var context = GCHandle.Alloc(new Context(listener, failure));
         var native = new xmax_remote_media_listener
         {
@@ -29,7 +29,7 @@ internal static unsafe class RemoteMediaRegistration
             on_frame = (nint)(delegate* unmanaged[Cdecl]<void*, nint, void>)&Receive,
             release_user_data = (nint)(delegate* unmanaged[Cdecl]<void*, void>)&Release
         };
-        try { NativeError.Check(NativeMethods.xmax_realtime_set_remote_media_frame_listener(realtime, &native)); }
+        try { NativeError.Check(NativeMethods.xmax_realtime_set_remote_media_frame_listener_for_delivery(realtime, (int)delivery, &native)); }
         catch { context.Free(); throw; }
         // Ownership transfers to native release_user_data only after registration succeeds.
     }

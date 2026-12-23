@@ -90,9 +90,9 @@ std::string endpoint_name(IMMDevice* device) {
 } // namespace
 #endif
 
-static std::vector<CameraDevice> list_endpoints(bool playback) {
+std::vector<CameraDevice> list_microphone_devices() {
 #ifdef _WIN32
-    const auto flow = playback ? eRender : eCapture;
+    const auto flow = eCapture;
     ComApartment apartment;
     auto manager = enumerator();
     ComPtr<IMMDevice> default_device;
@@ -100,9 +100,9 @@ static std::vector<CameraDevice> list_endpoints(bool playback) {
         ? endpoint_id(default_device.Get()) : std::string{};
     ComPtr<IMMDeviceCollection> devices;
     check_microphone(manager->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &devices),
-                     playback ? "Cannot enumerate playback endpoints" : "Cannot enumerate recording endpoints");
+                     "Cannot enumerate recording endpoints");
     UINT count = 0;
-    check_microphone(devices->GetCount(&count), playback ? "Cannot count playback endpoints" : "Cannot count recording endpoints");
+    check_microphone(devices->GetCount(&count), "Cannot count recording endpoints");
     std::vector<CameraDevice> result;
     result.reserve(count);
     for (UINT index = 0; index < count; ++index) {
@@ -115,14 +115,9 @@ static std::vector<CameraDevice> list_endpoints(bool playback) {
     }
     return result;
 #else
-    (void)playback;
     return {};
 #endif
 }
-
-std::vector<CameraDevice> list_microphone_devices() { return list_endpoints(false); }
-std::vector<CameraDevice> list_playback_devices() { return list_endpoints(true); }
-
 #ifdef _WIN32
 void check_microphone(HRESULT result, const char* message) {
     if (FAILED(result))

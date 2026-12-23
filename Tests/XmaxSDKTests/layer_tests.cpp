@@ -74,13 +74,12 @@ static void service_rollback_ownership() {
 static void stream_without_core() {
     auto rtc = std::make_shared<FakeRtc>();
     StreamController stream([rtc] { return rtc; });
-    stream.volume(0.4f);
     stream.allocate();
     const auto cancel = [] { return false; };
     stream.join({"app", "room", "user", "token", "bot"}, {1920, 1080, 30}, true, {}, cancel);
     CHECK(rtc->encoding.format.width == 1728 && rtc->encoding.format.height == 972 && rtc->encoding.format.fps == 24);
     CHECK(rtc->encoding.minimum_bitrate == 500);
-    CHECK(rtc->audio_published && rtc->remote_volume == 0.4f);
+    CHECK(rtc->audio_published && rtc->remote_volume == 0 && rtc->observing_media);
     stream.start("角色✨", "https://ref", true, cancel);
     const auto task = stream.task();
     stream.update("updated", "", false, cancel);
@@ -177,13 +176,13 @@ static void render_rejects_stale_streams() {
     CHECK(local && local->presentation_mirrored && local->planes[0][0] == 42);
     render.bind(10);
     render.receive(small_frame(1), 10);
-    render.receive(small_frame(2), 10);
+    render.receive(small_frame(33334), 10);
     std::shared_ptr<Frame> held;
-    for (int i = 0; i < 1000 && (!held || held->timestamp_us != 2); ++i) {
+    for (int i = 0; i < 1000 && (!held || held->timestamp_us != 33334); ++i) {
         if (auto next = render.acquire_frame()) held = next;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    CHECK(held && held->timestamp_us == 2 && !held->presentation_mirrored);
+    CHECK(held && held->timestamp_us == 33334 && !held->presentation_mirrored);
     render.mirror(false, true);
     CHECK(!render.acquire_frame());
     render.unbind(11);
@@ -198,7 +197,7 @@ static void render_rejects_stale_streams() {
     CHECK(mirrored->timestamp_us == 4 && mirrored->presentation_mirrored);
     CHECK(!held->presentation_mirrored && local->presentation_mirrored);
     render.unbind(12);
-    CHECK(held->timestamp_us == 2 && held->planes[0][0] == 42);
+    CHECK(held->timestamp_us == 33334 && held->planes[0][0] == 42);
 }
 int main() {
     int failures = 0;

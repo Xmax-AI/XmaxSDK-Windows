@@ -1,4 +1,4 @@
-// Shared media time, private to one playback destination. All times here are microseconds.
+// Shared time for the preview, local monitoring and playback listener. All times here are microseconds.
 #pragma once
 #include "Foundation/Media/RemoteMediaFrame.hpp"
 #include <deque>
@@ -9,24 +9,28 @@ namespace xmax::detail {
 using PlaybackPacket = std::shared_ptr<const RemoteMediaFrame>;
 
 struct PlaybackMetrics {
-    uint64_t skipped_video = 0, concealed_frames = 0, resets = 0;
-    int64_t audio_us = -1, video_us = -1, buffered_us = 0;
-    int64_t residual_us = 0;
-    bool have_residual = false;
+    uint64_t concealed_frames = 0, resets = 0;
+    int64_t audio_us = -1, buffered_us = 0;
 };
 
 // No sleeping or device calls. The owner serializes ingress, rendering and presentation.
 // A device asks for the PCM that will be heard at a particular local monotonic time.
 class PlaybackTimeline {
   public:
-    explicit PlaybackTimeline(int offset_ms = 0) : offset_us_(offset_ms * 1000LL) {}
+    explicit PlaybackTimeline(int offset_ms = 0) { offset(offset_ms); }
     void reset();
-    void offset(int ms);
+    // Returns true when the previous audio schedule is invalidated.
+    bool offset(int ms);
     void push(PlaybackPacket packet, int64_t now);
     PlaybackPacket video(int64_t now);
-    int64_t render(int16_t* dest, int frames, int rate, int channels, float volume, int64_t first_audible);
+    int64_t render(int16_t* dest, int frames, int rate, int channels, int64_t first_audible);
     PlaybackMetrics metrics(int64_t now) const;
-    bool ready() const { return anchored_; }
+    int64_t audio_start() const {
+        return start_ + (audio_.front().pts - origin_) + (offset_us_ > 0 ? offset_us_ : 0);
+    }
+    uint64_t resets() const { return stats_.resets; }
+    bool pending_audio() const { return !audio_.empty(); }
+    bool pending_video() const { return !video_.empty(); }
     bool has_audio() const { return have_audio_; }
     size_t video_count() const { return video_.size(); }
     size_t audio_count() const { return audio_.size(); }

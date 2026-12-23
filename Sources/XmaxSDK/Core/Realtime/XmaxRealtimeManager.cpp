@@ -655,10 +655,6 @@ void XmaxRealtimeManager::connect_impl(
         XMAX_CANCELLED,
         "Operation cancelled"
     );
-    {
-        std::lock_guard guard(local_playback_);
-        render_.player().local(stream_.sdk_playback(), stream_.volume());
-    }
     render_.bind(epoch);
     timing_.begin_publication();
     media_.external().start(
@@ -752,7 +748,7 @@ xmax_video_format XmaxRealtimeManager::format() {
  * @return The playback volume in [0, 1], initially 0.
  */
 float XmaxRealtimeManager::volume() {
-    return stream_.volume();
+    return render_.player().monitor();
 }
 
 /**
@@ -829,34 +825,16 @@ void XmaxRealtimeManager::adaptive(
     );
 }
 
-std::shared_ptr<RealtimeMediaOutput> XmaxRealtimeManager::create_output(OutputOptions options) {
-    auto output = std::make_shared<RealtimeMediaOutput>(std::move(options));
-    lifecycle_.sync([&] {
-        stream_.observe_remote_media(true);
-        render_.player().add(output);
-    });
-    return output;
-}
-
 /**
- * Replaces the serialized remote audio/video listener, preserving playback and the current listener
- * if native audio observation cannot be enabled.
- *
- * @param[in] listener The owned-packet callback, or an empty function to discard queued output and stop
- * observation. An in-flight callback may finish after this method returns.
+ * Replaces one application listener without changing PCM subscription or monitoring.
+ * A callback already in progress may finish after replacement.
  */
 void XmaxRealtimeManager::media_listener(
-    RemoteMediaListener listener
+    RemoteMediaListener listener, xmax_media_frame_delivery mode
 ) {
     RemoteMediaListener previous;
-    lifecycle_.sync([this, &previous, listener = std::move(listener)]() mutable {
-        if (listener) {
-            stream_.observe_remote_media(true);
-            previous = render_.media_listener(std::move(listener));
-        } else {
-            previous = render_.media_listener({});
-            stream_.observe_remote_media(render_.player().listening());
-        }
+    lifecycle_.sync([this, &previous, mode, listener = std::move(listener)]() mutable {
+        previous = render_.media_listener(std::move(listener), mode);
     });
 }
 
@@ -925,7 +903,9 @@ Lifecycle::CleanupResult XmaxRealtimeManager::cleanup(
 
     if (close) {
         heartbeat_listener({});
-        render_.player().close_outputs();
+        render_.player().offset(0);
+        render_.media_listener({});
+        render_.media_listener({}, XMAX_MEDIA_DELIVERY_PLAYBACK);
         render_.close_beauty();
         media_.close();
         unbind_local();
@@ -974,9 +954,7 @@ void XmaxRealtimeManager::fail(
 void XmaxRealtimeManager::volume(
     float value
 ) {
-    std::lock_guard guard(local_playback_);
-    stream_.volume(value);
-    render_.player().local(stream_.sdk_playback(), value);
+    render_.player().monitor(value);
 }
 
 /**

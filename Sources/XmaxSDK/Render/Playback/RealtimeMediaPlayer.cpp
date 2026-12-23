@@ -1,263 +1,201 @@
 #include "Render/Playback/RealtimeMediaPlayer.hpp"
 #include "Foundation/Media/Audio/AudioRenderer.hpp"
-#include "Foundation/Logging/XmaxLogger.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 
 namespace xmax::detail {
-namespace {
-void validate(const OutputOptions& o) {
-    require(o.target >= XMAX_AUDIO_TARGET_NONE && o.target <= XMAX_AUDIO_TARGET_CUSTOM &&
-            (o.video || o.target != XMAX_AUDIO_TARGET_NONE) &&
-            (o.target == XMAX_AUDIO_TARGET_DEVICE) == !o.device.empty() &&
-            std::isfinite(o.volume) && o.volume >= 0 && o.volume <= 1 &&
-            o.offset >= -5000 && o.offset <= 5000, XMAX_INVALID_ARGUMENT, "Invalid playback configuration");
-}
-} // namespace
+using namespace std::chrono_literals;
 
-RealtimeMediaOutput::RealtimeMediaOutput(OutputOptions options, bool local)
-    : timeline_(options.video ? options.offset : 0), options_(std::move(options)) {
-    validate(options_);
-    if (options_.uses_device()) {
-        // Explicit output creation must report an invalid destination synchronously.
-        if (!local) AudioRenderer::open(options_.device);
-        worker_ = std::thread([this] { run(); });
+RealtimeMediaPlayer::RealtimeMediaPlayer(Enqueue enqueue)
+    : enqueue_(std::move(enqueue)), clock_([this] { run(); }) {}
+
+RealtimeMediaPlayer::~RealtimeMediaPlayer() {
+    shutdown();
+}
+
+void RealtimeMediaPlayer::shutdown() {
+    {
+        std::lock_guard lock(gate_);
+        stopping_ = true;
+        ++revision_;
+        wake_.notify_all();
     }
+    if (clock_.joinable()) clock_.join();
+    if (speaker_.joinable()) speaker_.join();
 }
 
-RealtimeMediaOutput::~RealtimeMediaOutput() {
-    close();
-    if (worker_.joinable()) worker_.join();
-}
-
-void RealtimeMediaOutput::reset_locked() {
+void RealtimeMediaPlayer::flush() {
     ++revision_;
-    timeline_.reset();
-    measured_ = failed_ = false;
-    device_.clear();
+    through_ = delivered_ = 0;
+    pending_.clear();
     wake_.notify_all();
-}
-
-void RealtimeMediaOutput::bind(uint64_t stream) {
-    std::lock_guard lock(gate_);
-    if (closed_) return;
-    stream_ = stream;
-    reset_locked();
-}
-
-void RealtimeMediaOutput::close() {
-    std::lock_guard lock(gate_);
-    if (closed_) return;
-    closed_ = true;
-    stream_ = 0;
-    reset_locked();
-}
-
-void RealtimeMediaOutput::local_volume(float value) {
-    std::lock_guard lock(gate_);
-    options_.volume = value;
-}
-
-void RealtimeMediaOutput::update(OutputOptions options) {
-    validate(options);
-    std::unique_lock lock(gate_);
-    require(!closed_, XMAX_INVALID_STATE, "Output closed");
-    const bool switched = options.target != options_.target || options.device != options_.device;
-    if (switched && options.uses_device()) {
-        lock.unlock();
-        AudioRenderer::open(options.device);
-        lock.lock();
-        require(!closed_, XMAX_INVALID_STATE, "Output closed");
-        if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
-    }
-    if (switched || options.video != options_.video) reset_locked();
-    if (options.offset != options_.offset || options.video != options_.video) {
-        timeline_.offset(options.video ? options.offset : 0);
-        // Revision invalidates queued audio and reopens WASAPI. Non-positive
-        // offsets only change video timing, even when restored to zero.
-        if (!switched && options.video == options_.video && options.video &&
-            (options.offset > 0 || options_.offset > 0)) {
-            ++revision_;
-            wake_.notify_all();
-        }
-    }
-    options_ = std::move(options);
-}
-
-void RealtimeMediaOutput::submit(const PlaybackPacket& packet, int64_t now) {
-    std::lock_guard lock(gate_);
-    if (closed_ || !stream_ || stream_ != packet->stream_id) return;
-    if (packet->video ? !options_.video : options_.target == XMAX_AUDIO_TARGET_NONE) return;
-    bool first = !timeline_.has_audio();
-    timeline_.push(packet, now);
-    if (first && timeline_.has_audio()) wake_.notify_one();
-}
-
-PlaybackPacket RealtimeMediaOutput::video() {
-    std::lock_guard lock(gate_);
-    return closed_ ? nullptr : timeline_.video(playback_now_us());
-}
-
-void RealtimeMediaOutput::render(xmax_media_audio_request& r) {
-    require(r.data && r.sample_rate >= 8000 && r.sample_rate <= 192000 && r.channels >= 1 && r.channels <= 2 &&
-            r.frames > 0 && r.frames <= r.sample_rate / 10 && r.capacity >= 2 * r.frames * r.channels &&
-            uintptr_t(r.data) % alignof(int16_t) == 0 && r.first_sample_delay_us >= 0 &&
-            r.first_sample_delay_us <= 1000000, XMAX_INVALID_ARGUMENT, "Invalid PCM request");
-    std::lock_guard lock(gate_);
-    require(!closed_ && options_.target == XMAX_AUDIO_TARGET_CUSTOM && revision_ == r.revision,
-            XMAX_INVALID_STATE, "Stale audio request or wrong output type");
-    measured_ = r.measured != 0;
-    r.presentation_us = timeline_.render(reinterpret_cast<int16_t*>(r.data), int(r.frames), int(r.sample_rate),
-        int(r.channels), options_.volume, playback_now_us() + r.first_sample_delay_us);
-}
-
-xmax_media_output_stats RealtimeMediaOutput::stats() const {
-    std::lock_guard lock(gate_);
-    const auto metrics = timeline_.metrics(playback_now_us());
-    xmax_media_output_stats result{};
-    result.struct_size = sizeof(result);
-    result.closed = closed_;
-    result.device_error = failed_;
-    result.measured_clock = measured_;
-    result.active = timeline_.ready();
-    result.stream_id = stream_;
-    result.revision = revision_;
-    result.audio_us = metrics.audio_us;
-    result.video_us = metrics.video_us;
-    result.buffered_us = metrics.buffered_us;
-    result.has_residual = metrics.have_residual;
-    result.residual_us = metrics.residual_us;
-    result.skipped_video = metrics.skipped_video;
-    result.concealed_frames = metrics.concealed_frames;
-    result.resets = metrics.resets;
-    std::memcpy(result.device_id, device_.data(), std::min(device_.size(), sizeof(result.device_id) - 1));
-    return result;
-}
-
-void RealtimeMediaOutput::run() {
-    using namespace std::chrono_literals;
-    std::unique_lock lock(gate_);
-    while (!closed_) {
-        wake_.wait(lock, [&] { return closed_ || (options_.uses_device() && timeline_.has_audio()); });
-        if (closed_) return;
-        const auto revision = revision_;
-        const auto requested = options_.device;
-        lock.unlock();
-        try {
-            auto device = AudioRenderer::open(requested);
-            {
-                std::lock_guard guard(gate_);
-                if (revision == revision_) {
-                    device_ = device->id();
-                    failed_ = false;
-                }
-            }
-            auto next_check = Clock::now() + 1s;
-            for (;;) {
-                if (!device->write([&](int16_t* dest, int count, int rate, int channels, int64_t when, bool measured) {
-                    std::lock_guard guard(gate_);
-                    if (revision != revision_) return false;
-                    measured_ = measured;
-                    timeline_.render(dest, count, rate, channels, options_.volume, when);
-                    return true;
-                })) break;
-                if (requested.empty() && Clock::now() >= next_check) {
-                    if (!device->still_default()) break;
-                    next_check = Clock::now() + 1s;
-                }
-                std::unique_lock guard(gate_);
-                if (wake_.wait_for(guard, 4ms, [&] { return revision != revision_; })) break;
-            }
-        } catch (...) {
-            // Retain the explicit ID. Never leak meeting audio to the default speakers.
-            std::unique_lock guard(gate_);
-            if (revision == revision_) {
-                failed_ = true;
-                measured_ = false;
-                device_.clear();
-                wake_.wait_for(guard, 1s, [&] { return revision != revision_; });
-            }
-        }
-        lock.lock();
-    }
 }
 
 void RealtimeMediaPlayer::bind(uint64_t stream) {
     std::lock_guard lock(gate_);
     stream_ = stream;
-    if (local_) local_->bind(stream);
-    if (!stream && !volume_) local_.reset();
-    for (auto& weak : outputs_)
-        if (auto route = weak.lock()) route->bind(stream);
+    timeline_.reset();
+    latest_.reset();
+    flush();
 }
 
-void RealtimeMediaPlayer::add(const std::shared_ptr<RealtimeMediaOutput>& output) {
+float RealtimeMediaPlayer::monitor() {
     std::lock_guard lock(gate_);
-    outputs_.erase(std::remove_if(outputs_.begin(), outputs_.end(),
-        [](const auto& route) { return route.expired(); }), outputs_.end());
-    output->bind(stream_);
-    outputs_.push_back(output);
+    return volume_;
 }
 
-void RealtimeMediaPlayer::close_outputs() {
+void RealtimeMediaPlayer::monitor(float value) {
+    require(std::isfinite(value) && value >= 0 && value <= 1,
+            XMAX_INVALID_ARGUMENT, "Volume must be between 0 and 1");
     std::lock_guard lock(gate_);
-    for (auto& weak : outputs_)
-        if (auto route = weak.lock()) route->close();
-    outputs_.clear();
-    local_.reset();
-    volume_ = 0;
+    if (stopping_) return;
+    if (value > 0 && !speaker_.joinable()) speaker_ = std::thread([this] { speaker(); });
+    if (value == 0 && volume_ > 0) ++revision_;
+    volume_ = value;
+    wake_.notify_all();
 }
 
-void RealtimeMediaPlayer::local(bool enabled, float gain) {
+void RealtimeMediaPlayer::offset(int milliseconds) {
     std::lock_guard lock(gate_);
-    volume_ = enabled ? gain : 0;
-    // Start a clock only when monitoring is first requested. Once active, mute
-    // changes gain alone so dragging the volume through zero never jumps video.
-    if (!enabled) local_.reset();
-    if (volume_ && !local_) {
-        local_ = std::make_shared<RealtimeMediaOutput>(
-            OutputOptions{XMAX_AUDIO_TARGET_DEFAULT, {}, gain, 0, true}, true);
-        local_->bind(stream_);
-    }
-    if (local_) local_->local_volume(volume_);
-}
-
-bool RealtimeMediaPlayer::local_enabled() const {
-    std::lock_guard lock(gate_);
-    return local_ != nullptr;
-}
-
-bool RealtimeMediaPlayer::listening() const {
-    std::lock_guard lock(gate_);
-    return local_ || std::any_of(outputs_.begin(), outputs_.end(),
-        [](const auto& route) { return !route.expired(); });
+    // Only a change to the audio deadlines invalidates staged samples.
+    if (timeline_.offset(milliseconds)) flush();
 }
 
 void RealtimeMediaPlayer::submit(const PlaybackPacket& packet) {
     std::lock_guard lock(gate_);
+    if (stopping_ || !stream_ || stream_ != packet->stream_id) return;
     const auto now = playback_now_us();
-    if (local_) local_->submit(packet, now);
-    for (auto& weak : outputs_)
-        if (auto route = weak.lock()) route->submit(packet, now);
+    const auto resets = timeline_.resets();
+    timeline_.push(packet, now);
+    if (timeline_.resets() != resets) {
+        latest_.reset();
+        flush();
+    }
+    wake_.notify_all();
 }
 
-PlaybackPacket RealtimeMediaPlayer::local_video() {
+std::shared_ptr<Frame> RealtimeMediaPlayer::take_video() {
     std::lock_guard lock(gate_);
-    auto frame = local_ ? local_->video() : nullptr;
-    if (frame && XmaxLogger::is_enabled(XMAX_LOG_PERFORMANCE)) {
-        const auto s = local_->stats();
-        // Timing only. No endpoint identifiers, pixels, or samples in diagnostics.
-        XmaxLogger::write(LogCategory::Render, XMAX_LOG_DEBUG, [&](auto) {
-            return std::string("Local playback valid=") + std::to_string(s.has_residual) +
-                   " skew_us=" + std::to_string(s.residual_us) +
-                   " measured=" + std::to_string(s.measured_clock) +
-                   " buffered_us=" + std::to_string(s.buffered_us) +
-                   " concealed=" + std::to_string(s.concealed_frames) +
-                   " skipped=" + std::to_string(s.skipped_video) +
-                   " resets=" + std::to_string(s.resets);
-        }, XMAX_LOG_PERFORMANCE);
+    if (latest_ && playback_now_us() - presented_ >= 500000) latest_.reset();
+    return std::exchange(latest_, {});
+}
+
+// Render each range once. WASAPI requests samples ahead of their audible time.
+// Without a usable device, the host clock advances the exact same cursor.
+void RealtimeMediaPlayer::prepare(int16_t* output, int count, int rate, int channels, int64_t when) {
+    if (output) std::fill_n(output, count * channels, int16_t{});
+    // A newly opened endpoint can overlap a host-clock slice. Never render those samples twice.
+    if (!timeline_.pending_audio()) return;
+    const auto earliest = !through_ || when - through_ > 30000 ? timeline_.audio_start() : through_;
+    if (when + 2000 < earliest) {
+        const int skip = int(std::min<int64_t>(count, std::llround((earliest - when) * rate / 1000000.)));
+        when += int64_t(skip) * 1000000 / rate;
+        count -= skip;
+        if (output) output += skip * channels;
     }
-    return frame;
+    const int64_t start = when;
+    for (int done = 0; done < count && timeline_.pending_audio();) {
+        const int frames = std::min(rate / 100, count - done);
+        when = start + int64_t(done) * 1000000 / rate;
+        auto packet = std::make_shared<RemoteMediaFrame>();
+        packet->stream_id = stream_;
+        packet->presentation_time = {when, 1000000};
+        packet->duration = {frames, rate};
+        auto& audio = packet->audio;
+        audio.sample_rate = uint32_t(rate);
+        audio.channels = 2;
+        audio.samples_per_channel = uint32_t(frames);
+        audio.data.resize(size_t(frames) * 4);
+        auto* pcm = reinterpret_cast<int16_t*>(audio.data.data());
+        timeline_.render(pcm, frames, rate, 2, when);
+        if (output) {
+            for (int i = 0; i < frames; ++i) {
+                if (channels == 1) {
+                    *output++ = int16_t(std::lround((int(pcm[2*i]) + pcm[2*i+1]) * .5f * volume_));
+                } else {
+                    *output++ = int16_t(std::lround(pcm[2*i] * volume_));
+                    *output++ = int16_t(std::lround(pcm[2*i+1] * volume_));
+                }
+            }
+        }
+        done += frames;
+        through_ = start + (int64_t(done) * 1000000 + rate / 2) / rate;
+        if (pending_.size() < 48) pending_.push_back(std::move(packet));
+    }
+}
+
+void RealtimeMediaPlayer::run() {
+    std::unique_lock lock(gate_);
+    while (!stopping_) {
+        wake_.wait(lock, [&] {
+            return stopping_ || timeline_.pending_video() || timeline_.pending_audio() || !pending_.empty();
+        });
+        if (stopping_) break;
+        const auto now = playback_now_us();
+        // Maintain continuity across speaker mute, device changes and failed opens.
+        if (timeline_.pending_audio() && through_ <= now) {
+            const auto next = through_ ? through_ : timeline_.audio_start();
+            if (next <= now) prepare(nullptr, 480, 48000, 2, now - next < 30000 ? next : now);
+        }
+        while (!pending_.empty() && pending_.front()->presentation_time.value <= now) {
+            auto frame = std::move(pending_.front());
+            pending_.pop_front();
+            const auto time = frame->presentation_time.value;
+            frame->discontinuous = !delivered_ || delivered_rate_ != frame->audio.sample_rate ||
+                                   std::abs(time - delivered_) > 2000;
+            delivered_rate_ = frame->audio.sample_rate;
+            delivered_ = time + int64_t(frame->audio.samples_per_channel) * 1000000 / delivered_rate_;
+            enqueue_(std::move(frame));
+        }
+        if (auto due = timeline_.video(now)) {
+            latest_ = due->video;
+            presented_ = now;
+            auto packet = std::make_shared<RemoteMediaFrame>();
+            packet->type = XMAX_MEDIA_VIDEO;
+            packet->stream_id = stream_;
+            packet->video = latest_;
+            packet->presentation_time = {now, 1000000};
+            packet->discontinuous = false;
+            enqueue_(std::move(packet));
+        }
+        wake_.wait_for(lock, 3ms);
+    }
+}
+
+void RealtimeMediaPlayer::speaker() {
+    std::unique_lock lock(gate_);
+    while (!stopping_) {
+        wake_.wait(lock, [&] { return stopping_ || (volume_ > 0 && stream_ && timeline_.has_audio()); });
+        if (stopping_) break;
+        auto revision = revision_;
+        lock.unlock();
+        try {
+            auto device = AudioRenderer::open();
+            auto check = Clock::now() + 1s;
+            for (;;) {
+                device->write([&](int16_t* dest, int count, int rate, int channels, int64_t when) {
+                    std::lock_guard guard(gate_);
+                    if (revision != revision_) return false;
+                    prepare(dest, count, rate, channels, when);
+                    return true;
+                });
+                if (Clock::now() >= check) {
+                    if (!device->still_default()) break;
+                    check = Clock::now() + 1s;
+                }
+                std::unique_lock guard(gate_);
+                if (!wake_.wait_for(guard, 4ms, [&] { return revision != revision_; })) continue;
+                if (stopping_ || !volume_ || !stream_ || !timeline_.has_audio()) break;
+                revision = revision_;
+                guard.unlock();
+                device->clear();
+            }
+        } catch (...) {
+            // Route discovery and retries cannot block video or the host-clock fallback.
+            std::unique_lock guard(gate_);
+            wake_.wait_for(guard, 1s, [&] { return revision != revision_; });
+        }
+        lock.lock();
+    }
 }
 } // namespace xmax::detail

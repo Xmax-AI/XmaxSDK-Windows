@@ -22,8 +22,6 @@ namespace xmax::detail {
  */
 class NativeRtcManager : public RtcManaging {
   public:
-    bool sdk_playback() const noexcept override { return true; }
-
     /**
      * Reserves a process-wide vendor instance until shutdown completes.
      */

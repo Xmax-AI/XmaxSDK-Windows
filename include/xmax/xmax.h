@@ -882,8 +882,8 @@ enum {
      * This reports SDK support, not whether a particular audio endpoint enables the effect.
      */
     XMAX_CAP_MICROPHONE_AEC = 1u << 8,
-    /** Independent synchronized result media outputs. */
-    XMAX_CAP_MEDIA_OUTPUT = 1u << 9
+    /** Shared remote playback, including a synchronized audio/video callback. */
+    XMAX_CAP_REMOTE_PLAYBACK = 1u << 10
 };
 
 /**
@@ -1575,10 +1575,9 @@ typedef struct xmax_audio_frame {
 } xmax_audio_frame;
 
 /**
- * A borrowed view of one audio or video packet on a shared receiver rendering timeline.
- *
- * Delivery order is serialized but is not presentation-time order across tracks. Use a shared recording
- * origin and schedule both tracks by presentation_time. Display mirroring does not modify output pixels.
+ * A borrowed view of one remote audio or video packet. Display mirroring does not modify pixels.
+ * IMMEDIATE uses receiver timestamps. Recording should use a common origin for both tracks.
+ * PLAYBACK uses local monotonic deadlines. Packets are due on arrival, before monitor volume.
  */
 typedef struct xmax_media_frame_view {
 
@@ -1604,7 +1603,7 @@ typedef struct xmax_media_frame_view {
     int32_t is_discontinuous;
 
     /**
-     * The first audio sample or video presentation time on the common receiver rendering timeline.
+     * The first sample or video presentation time on the selected delivery clock.
      */
     xmax_media_time presentation_time;
 
@@ -3331,7 +3330,7 @@ XMAX_API void XMAX_CALL xmax_string_release(
  * @param[in] realtime A valid realtime controller.
  * @param[in] listener The listener configuration, copied on success; NULL clears it and queued output.
  *
- * @return XMAX_OK on success, or a negative error code if observation cannot be configured.
+ * @return XMAX_OK on success, or a negative error code if listener registration fails.
  *
  * @note This call may wait for active lifecycle work; use a worker thread. Register before generation or
  * replace while connected. Callbacks use a dedicated background worker
@@ -3344,83 +3343,25 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_set_remote_media_frame_listener(
     const xmax_remote_media_listener* listener
 );
 
-/** Independent playback destination owned by the caller, released with xmax_media_output_release. */
-typedef struct xmax_media_output_impl* xmax_media_output;
+/** Each mode owns one independent bounded background callback queue. */
+typedef enum xmax_media_frame_delivery {
+    XMAX_MEDIA_DELIVERY_IMMEDIATE = 0, /**< Receiver timeline, before playback scheduling. */
+    XMAX_MEDIA_DELIVERY_PLAYBACK = 1   /**< Due video and pre-volume stereo PCM on the host clock. */
+} xmax_media_frame_delivery;
 
-/** Device targets accept Windows render endpoints, never recording endpoints. */
-typedef enum xmax_audio_target {
-    XMAX_AUDIO_TARGET_NONE = 0,
-    XMAX_AUDIO_TARGET_DEFAULT = 1,
-    XMAX_AUDIO_TARGET_DEVICE = 2,
-    XMAX_AUDIO_TARGET_CUSTOM = 3
-} xmax_audio_target;
-
-/** Configuration is copied on success. Enable video, audio, or both. */
-typedef struct xmax_media_output_options {
-    uint32_t struct_size;
-    int32_t audio_target;
-    const char* device_id; /**< UTF-8 render endpoint, required only for DEVICE. */
-    float volume; /**< Independent linear PCM gain in [0,1]. */
-    int32_t sync_offset_ms; /**< [-5000,5000], positive delays audio, negative delays video. */
-    int32_t video_enabled;
-} xmax_media_output_options;
-
-/** Per-destination snapshot. Times are microseconds, media positions are -1 until available. */
-typedef struct xmax_media_output_stats {
-    uint32_t struct_size;
-    int32_t closed;
-    int32_t device_error;
-    int32_t measured_clock;
-    int32_t has_residual;
-    int32_t active;
-    uint64_t stream_id;
-    uint64_t revision; /**< Changes when a queued audio buffer must be discarded. */
-    int64_t audio_us;
-    int64_t video_us;
-    int64_t buffered_us;
-    int64_t residual_us; /**< video PTS - audio PTS at delivery - manual offset */
-    uint64_t skipped_video;
-    uint64_t concealed_frames;
-    uint64_t resets;
-    char device_id[1024]; /**< UTF-8 active render endpoint, empty until open. */
-} xmax_media_output_stats;
-
-/** PCM request for CUSTOM only. Pass the expected revision to reject stale requests.
- * first_sample_delay_us is the time until the next written sample will be audible.
- * Compute it from the device playhead and queued samples. Set measured to zero for estimates.
- * The writable buffer must hold frames * channels * 2 bytes (interleaved signed PCM16).
+/**
+ * Replaces just the selected listener. NULL discards that mode's pending packets.
+ * The original setter selects IMMEDIATE. The same lifetime and callback ownership rules apply.
+ * PLAYBACK uses the preview's frame selection and monitoring samples even while muted.
+ * Consume packets directly without a second presentation timer. Slow callbacks can lose frames.
  */
-typedef struct xmax_media_audio_request {
-    uint32_t struct_size;
-    uint32_t frames;
-    uint32_t sample_rate;
-    uint32_t channels;
-    int64_t first_sample_delay_us;
-    uint64_t revision;
-    int32_t measured;
-    uint8_t* data;
-    size_t capacity;
-    int64_t presentation_us; /**< Filled on return, -1 when waiting for audio. */
-} xmax_media_audio_request;
+XMAX_API xmax_result XMAX_CALL xmax_realtime_set_remote_media_frame_listener_for_delivery(
+    xmax_realtime realtime, xmax_media_frame_delivery delivery, const xmax_remote_media_listener* listener
+);
 
-/** Enumerates active playback endpoints. Use the existing list accessors and release the list. */
-XMAX_API xmax_result XMAX_CALL xmax_media_list_audio_outputs(xmax_camera_list* devices);
-/** Adds an output without replacing the raw media listener. Initially waits for result media. */
-XMAX_API xmax_result XMAX_CALL xmax_realtime_create_media_output(
-    xmax_realtime realtime, const xmax_media_output_options* options, xmax_media_output* output);
-/** Atomically replaces settings after validating the requested endpoint. */
-XMAX_API xmax_result XMAX_CALL xmax_media_output_update(
-    xmax_media_output output, const xmax_media_output_options* options);
-/** Nonblocking. Returns the newest due frame, or NULL. Release a returned frame with xmax_media_frame_release. */
-XMAX_API xmax_result XMAX_CALL xmax_media_output_acquire_video(xmax_media_output output, xmax_media_frame* frame);
-/** Fills one custom renderer request, up to 100 ms. Do not call on a device-managed output. */
-XMAX_API xmax_result XMAX_CALL xmax_media_output_render_audio(
-    xmax_media_output output, xmax_media_audio_request* request);
-/** Reads the current binding, clock and synchronization metrics without consuming a frame. */
-XMAX_API xmax_result XMAX_CALL xmax_media_output_get_stats(
-    xmax_media_output output, xmax_media_output_stats* stats);
-/** Releases an output after concurrent calls on that handle have returned. */
-XMAX_API void XMAX_CALL xmax_media_output_release(xmax_media_output output);
+/** Signed adjustment shared by remote preview, monitoring and PLAYBACK. Clamped to +/-5000 ms.
+ * Positive delays audio. Negative delays video when audio is present. */
+XMAX_API xmax_result XMAX_CALL xmax_realtime_set_remote_playback_offset(xmax_realtime realtime, int32_t milliseconds);
 
 /** HTTP session heartbeat send attempt. The UTF-8 session ID is borrowed for the call. */
 typedef void(XMAX_CALL* xmax_heartbeat_callback)(void* user_data, const char* session_id);

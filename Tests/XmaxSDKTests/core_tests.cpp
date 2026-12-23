@@ -120,7 +120,15 @@ static void lifecycle() {
     frame.strides[0] = 16;
     frame.planes[0].resize(64);
     frame.timestamp_us = 1;
-    CHECK(s.acquire_frame() != nullptr); // Start waits for the processed first frame.
+    // Admission waits for processing. Preview consumption waits for its presentation deadline.
+    auto wait_preview = [&] {
+        for (int i = 0; i < 2000; ++i) {
+            if (s.acquire_frame()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    CHECK(wait_preview());
     rtc->callbacks.frame(frame);
     std::shared_ptr<Frame> received;
     for (int i = 0; i < 2000 && !received; ++i) { received = s.acquire_frame(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
@@ -134,7 +142,7 @@ static void lifecycle() {
     rtc->callbacks.frame(frame);
     CHECK(!s.acquire_frame());
     s.start("again", "", false, false);
-    CHECK(s.acquire_frame() != nullptr);
+    CHECK(wait_preview());
     old_frame_callback(frame);
     CHECK(!s.acquire_frame());
     s.disconnect(true);

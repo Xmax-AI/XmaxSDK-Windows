@@ -5,9 +5,8 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
-#include "Foundation/Media/Audio/MicrophoneDevices.hpp"
-#include <algorithm>
 #include <string_view>
+#include <algorithm>
 
 namespace {
 constexpr int64_t first = 1000000;
@@ -47,7 +46,7 @@ void timing(int initial_delay, bool gap) {
         if (!gap || i < 100 || i >= 104) timeline.push(sound(i), now);
         timeline.push(image(first + now), now);
         if (i < initial_delay) continue;
-        const auto pts = timeline.render(data, 480, 48000, 2, 1, now);
+        const auto pts = timeline.render(data, 480, 48000, 2, now);
         auto video = timeline.video(now);
         if (i < 8) { CHECK(!video); continue; }
         CHECK(video && video->video->timestamp_us == pts);
@@ -80,7 +79,7 @@ void clock_drift(int ppm, int offset_ms) {
             timeline.push(image(first + next_video), next_video);
             next_video += 33333;
         }
-        const auto pts = timeline.render(pcm, 441, 44100, 2, 1.f, now);
+        const auto pts = timeline.render(pcm, 441, 44100, 2, now);
         auto video = timeline.video(now);
         if (tick < 100) continue;
         CHECK(pcm[440] > 0 && pcm[440] == pcm[441]);
@@ -110,7 +109,7 @@ void delayed_track(bool audio_late, bool transient) {
         if (audio_index >= 0) timeline.push(sound(audio_index), now);
         if (video_index >= 0 && video_index % 3 == 0)
             timeline.push(image(first + video_index * 10000LL), now);
-        timeline.render(pcm, 480, 48000, 2, 1.f, now + 30000);
+        timeline.render(pcm, 480, 48000, 2, now + 30000);
         auto video = timeline.video(now);
         if (tick < 100) continue;
         if (pcm[480]) ++audible;
@@ -136,7 +135,7 @@ void rtc_jitter(int drift_per_block) {
         packet->audio.render_time_ms += jitter[i % 8] + int64_t(i) * drift_per_block / 1000;
         const int64_t now = int64_t(i) * (10000 + drift_per_block);
         timeline.push(packet, now);
-        timeline.render(pcm, 480, 48000, 2, 1.f, now + 30000);
+        timeline.render(pcm, 480, 48000, 2, now + 30000);
         if (i > 10 && std::any_of(pcm, pcm + 960, [](auto v) { return v == 0; })) ++quiet;
     }
     auto stats = timeline.metrics(2500LL * (10000 + drift_per_block));
@@ -164,17 +163,6 @@ void presentation_clock() {
 }
 
 void video_adjustment_continuity() {
-    RealtimeMediaOutput out({XMAX_AUDIO_TARGET_CUSTOM});
-    out.bind(7);
-    const auto revision = out.stats().revision;
-    out.update({XMAX_AUDIO_TARGET_CUSTOM, {}, 1, -20});
-    CHECK(out.stats().revision == revision);
-    out.update({XMAX_AUDIO_TARGET_CUSTOM, {}, 1, -45});
-    out.update({XMAX_AUDIO_TARGET_CUSTOM});
-    CHECK(out.stats().revision == revision);
-    out.update({XMAX_AUDIO_TARGET_CUSTOM, {}, 1, 20});
-    CHECK(out.stats().revision != revision);
-
     PlaybackTimeline adjusted, control;
     int16_t a[960], b[960];
     for (int i = 0; i < 160; ++i) {
@@ -186,8 +174,8 @@ void video_adjustment_continuity() {
             track->push(sound(i), now);
             track->push(image(first + now), now);
         }
-        CHECK(adjusted.render(a, 480, 48000, 2, 1, now) ==
-              control.render(b, 480, 48000, 2, 1, now));
+        CHECK(adjusted.render(a, 480, 48000, 2, now) ==
+              control.render(b, 480, 48000, 2, now));
         CHECK(std::memcmp(a, b, sizeof(a)) == 0);
         auto frame = adjusted.video(now);
         auto reference = control.video(now);
@@ -199,49 +187,47 @@ void video_adjustment_continuity() {
     }
 }
 
-void change_offset() {
-    PlaybackTimeline meeting, local;
-    int16_t pcm[960];
-    for (int tick = 0; tick < 500; ++tick) {
-        int offset = tick < 100 ? 0 : tick < 200 ? 100 : tick < 300 ? -100 : 0;
-        const auto now = tick * 10000LL;
-        auto audio = sound(tick);
-        auto video = image(first + now);
-        meeting.offset(offset);
-        for (auto timeline : {&local, &meeting}) {
-            timeline->push(audio, now);
-            timeline->push(video, now);
-            auto pts = timeline->render(pcm, 480, 48000, 2, 1.f, now);
-            auto frame = timeline->video(now);
-            if (tick % 100 < 25) continue;
-            CHECK(frame && pcm[480] != 0);
-            CHECK(frame->video->timestamp_us - pts == (timeline == &local ? 0LL : offset * 1000LL));
-        }
+void exact_audio_tail() {
+    for (int rate : {44100, 48000}) {
+        PlaybackTimeline timeline;
+        int16_t pcm[960]{};
+        timeline.push(sound(0), 0);
+        const int half = rate / 200;
+        timeline.render(pcm, half, rate, 2, 80000);
+        CHECK(timeline.pending_audio());
+        timeline.render(pcm, rate / 100 - half, rate, 2, 80000 + half * 1000000LL / rate);
+        CHECK(!timeline.pending_audio() && timeline.audio_count() == 0);
+        CHECK(!timeline.offset(-20));
+        CHECK(timeline.offset(40));
+        CHECK(!timeline.offset(40));
+        CHECK(timeline.offset(0));
     }
-    CHECK(local.metrics(5000000).resets == 0);
 }
 
-void outputs() {
-    RealtimeMediaPlayer player;
-    auto a = std::make_shared<RealtimeMediaOutput>(OutputOptions{XMAX_AUDIO_TARGET_CUSTOM});
-    auto b = std::make_shared<RealtimeMediaOutput>(OutputOptions{XMAX_AUDIO_TARGET_CUSTOM, {}, 0});
-    player.local(true, 0);
-    CHECK(!player.local_enabled());
-    player.local(true, 1);
-    player.local(true, 0);
-    CHECK(player.local_enabled());
-    player.add(a);
-    player.add(b);
-    player.bind(7);
-    CHECK(!a->stats().active);
-    player.bind(8);
-    player.close_outputs();
-    CHECK(a->stats().closed && b->stats().closed);
-    CHECK(!player.listening() && !player.local_enabled());
+void change_offset() {
+    PlaybackTimeline timeline;
+    int16_t pcm[960]{};
+    for (int tick = 0; tick < 400; ++tick) {
+        const int offset = tick < 100 ? 0 : tick < 200 ? 100 : tick < 300 ? -100 : 0;
+        const auto now = tick * 10000LL;
+        timeline.offset(offset);
+        timeline.push(sound(tick), now);
+        timeline.push(image(first + now), now);
+        auto pts = timeline.render(pcm, 480, 48000, 2, now);
+        auto frame = timeline.video(now);
+        if (tick % 100 < 25) continue;
+        CHECK(frame && pcm[480] != 0);
+        CHECK(frame->video->timestamp_us - pts == offset * 1000LL);
+    }
+}
+
+void video_and_batched_pcm() {
     PlaybackTimeline video_only(-300);
     for (int i = 0; i < 500; ++i) video_only.push(image(first + i * 10000), i * 10000);
     CHECK(video_only.video_count() <= 180);
-    CHECK(video_only.video(6000000)->video->timestamp_us == first + 4990000);
+    CHECK(video_only.video(5100000)->video->timestamp_us == first + 4990000);
+    video_only.push(image(first + 5100000), 5100000);
+    CHECK(!video_only.video(6000000)); // Never revive stale frames after a stall.
     video_only.reset();
     CHECK(!video_only.video(6500000));
     PlaybackTimeline batched;
@@ -254,48 +240,48 @@ void outputs() {
 
 } // namespace
 
-// Explicit opt-in. Exercise actual device clocks with silent synthetic audio only.
+// Opt-in Windows check. Submit only silent samples to the default render endpoint.
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--device") {
-            const auto devices = list_playback_devices();
-            auto selected = std::find_if(devices.begin(), devices.end(), [](const auto& d) {
-                return d.name.find("VB-Audio") != std::string::npos && !d.is_default;
+            using namespace std::chrono_literals;
+            auto renderer = AudioRenderer::open();
+            int writes = 0;
+            for (int i = 0; i < 30; ++i) {
+                if (i == 15) renderer->clear();
+                renderer->write([&](int16_t* pcm, int frames, int, int channels, int64_t time) {
+                    CHECK(time > 0);
+                    std::fill_n(pcm, frames * channels, int16_t{});
+                    ++writes;
+                    return true;
+                });
+                std::this_thread::sleep_for(5ms);
+            }
+            CHECK(writes >= 3);
+            renderer.reset();
+
+            std::atomic<int> audio{0}, video{0};
+            RealtimeMediaPlayer player([&](auto packet) {
+                if (packet->video) ++video;
+                else ++audio;
             });
-            CHECK(selected != devices.end());
-            RealtimeMediaPlayer player;
-            auto speakers = std::make_shared<RealtimeMediaOutput>(OutputOptions{XMAX_AUDIO_TARGET_DEFAULT, {}, 0});
-            auto cable = std::make_shared<RealtimeMediaOutput>(
-                OutputOptions{XMAX_AUDIO_TARGET_DEVICE, selected->id, 0});
-            player.add(speakers);
-            player.add(cable);
             player.bind(7);
-            auto start = Clock::now();
-            int measured[2]{}, received[2]{};
-            for (int i = 0; i < 200; ++i) {
-                std::this_thread::sleep_until(start + std::chrono::milliseconds(i * 10));
-                player.submit(sound(i));
+            const auto start = Clock::now();
+            for (int i = 0; i < 180; ++i) {
+                std::this_thread::sleep_until(start + i * 10ms);
+                if (i == 20 || i == 120) player.monitor(1);
+                if (i == 90) player.monitor(0);
+                if (i == 50) player.offset(40);
+                if (i == 80) player.offset(-20);
+                auto silent = std::make_shared<RemoteMediaFrame>(*sound(i));
+                std::fill(silent->audio.data.begin(), silent->audio.data.end(), 0);
+                player.submit(silent);
                 if (i % 3 == 0) player.submit(image(first + i * 10000));
-                int index = 0;
-                for (auto& route : {speakers, cable}) {
-                    if (route->video()) ++received[index];
-                    measured[index++] += route->stats().measured_clock;
-                }
             }
-            int index = 0;
-            for (auto& route : {speakers, cable}) {
-                auto stats = route->stats();
-                std::cout << "Endpoint " << index << " clock readings " << measured[index]
-                          << " frames " << received[index] << " audio us " << stats.audio_us
-                          << " residual us " << stats.residual_us << std::endl;
-                CHECK(stats.active && !stats.device_error && stats.audio_us > first && stats.device_id[0]);
-                CHECK(received[index] > 30 && stats.has_residual);
-                ++index;
-            }
-            CHECK(std::string(cable->stats().device_id) == selected->id);
-            CHECK(std::string(speakers->stats().device_id) != selected->id);
             player.bind(0);
-            CHECK(!speakers->stats().active && !cable->stats().active);
+            CHECK(audio > 120 && video > 40 && !player.take_video());
+            std::cout << "Silent WASAPI writes=" << writes << " audio callbacks=" << audio
+                      << " video callbacks=" << video << std::endl;
             return 0;
         }
         timing(0, false);
@@ -311,9 +297,10 @@ int main(int argc, char** argv) {
         rtc_jitter(-10);
         presentation_clock();
         video_adjustment_continuity();
+        exact_audio_tail();
         change_offset();
-        outputs();
-        std::cout << "Playback timing and isolation passed\n";
+        video_and_batched_pcm();
+        std::cout << "Shared playback timing passed\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

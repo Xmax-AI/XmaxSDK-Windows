@@ -31,7 +31,6 @@
 #include "string.hpp"
 #include "frame.hpp"
 #include "media_frame.hpp"
-#include "media_output.hpp"
 #include "external_frame_sink.hpp"
 #include "camera_device.hpp"
 #include "uploaded_file_info.hpp"

@@ -29,7 +29,13 @@ internal sealed partial class XmaxRealtime
     public Task SetRemoteMediaFrameListenerAsync(
         Action<RealtimeMediaFrame>? listener
     ) =>
-        operations.Run(value => { RemoteMediaRegistration.Set(value, listener, NotifyCallbackFault); return 0; });
+        SetRemoteMediaFrameListenerAsync(RealtimeMediaFrameDelivery.Immediate, listener);
+
+    public Task SetRemoteMediaFrameListenerAsync(RealtimeMediaFrameDelivery delivery, Action<RealtimeMediaFrame>? listener) =>
+        operations.Run(value => { RemoteMediaRegistration.Set(value, delivery, listener, NotifyCallbackFault); return 0; });
+
+    public Task SetRemotePlaybackOffsetAsync(int milliseconds) =>
+        Run(value => NativeError.Check(NativeMethods.xmax_realtime_set_remote_playback_offset(value, milliseconds)));
 
     /// <summary>
     /// Sets remote playback volume for the current or next connection.
@@ -51,9 +57,6 @@ internal sealed partial class XmaxRealtime
     /// This query does not wait for native connection or generation admission.
     /// </remarks>
     public Task<float> GetRemoteVolumeAsync() => operations.Run(GetVolume);
-
-    internal Task<RealtimeMediaOutput> CreateOutputAsync(MediaOutputOptions options, CancellationToken token) =>
-        operations.Run(native => RealtimeMediaOutput.Create(native, options, NotifyCallbackFault), token);
 
     private static unsafe float GetVolume(nint value)
     { float volume; NativeError.Check(NativeMethods.xmax_realtime_get_remote_volume(value, &volume)); return volume; }

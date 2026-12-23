@@ -284,7 +284,7 @@ static void warmup_before_publication_and_cancellation() {
     f.handle->session->disconnect(false);
     f.handle->session->volume(.8f);
     const auto reconnect = Clock::now(); f.handle->session->connect(false);
-    CHECK(Clock::now() - reconnect >= 170ms && f.rtc->remote_volume == .8f);
+    CHECK(Clock::now() - reconnect >= 170ms && f.handle->session->volume() == .8f && f.rtc->remote_volume == 0);
     Fixture cancelled; options.warmup_ms = 10000;
     CHECK(xmax_realtime_create_local_camera_stream_with_options(cancelled.handle.get(), &options) == XMAX_OK);
     auto pending = std::async(std::launch::async, [&] {

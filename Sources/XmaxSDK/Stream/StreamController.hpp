@@ -15,13 +15,12 @@
 #include "Stream/Room/RoomEvent.hpp"
 #include "Stream/Room/RoomController.hpp"
 #include "Stream/Encoding/EncodingController.hpp"
-#include <mutex>
 
 namespace xmax::detail {
 
 /**
  * Manages RTC publication, generation signaling, and directional quality; lifecycle work is serialized and
- * frames may arrive on media threads. Playback volume is synchronized independently of lifecycle work.
+ * frames may arrive on media threads.
  */
 class StreamController {
 
@@ -178,33 +177,6 @@ class StreamController {
     }
 
     /**
-     * Sets and retains the remote playback volume for the current or next connection.
-     *
-     * @param[in] value A finite volume in [0, 1]; 0 mutes playback.
-     *
-     * @note Safe during connection, generation, and disconnect. Native adapters retain the value until
-     * result-user audio becomes available.
-     */
-    void volume(
-        float value
-    );
-
-    /**
-     * Returns the remote playback volume for the current or next connection.
-     *
-     * @return The playback volume in [0, 1], initially 0.
-     */
-    float volume() const {
-        std::lock_guard<std::mutex> lock(playback_mutex_);
-        return volume_;
-    }
-
-    bool sdk_playback() const {
-        std::lock_guard<std::mutex> lock(playback_mutex_);
-        return playback_rtc_ && playback_rtc_->sdk_playback();
-    }
-
-    /**
      * Stops generation while retaining the RTC connection.
      *
      * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
@@ -252,19 +224,6 @@ class StreamController {
     ) {
         quality_.enabled = enabled;
         quality_.reset_samples();
-    }
-
-    /**
-     * Configures remote PCM observation for the active RTC adapter, or retains it for the next join.
-     *
-     * @param[in] enabled Whether application output requires result-user audio packets.
-     */
-    void observe_remote_media(
-        bool enabled
-    ) {
-        if (room_.joined())
-            rtc_->observe_remote_media(enabled || rtc_->sdk_playback());
-        remote_media_enabled_ = enabled;
     }
 
     /**
@@ -375,21 +334,6 @@ class StreamController {
     xmax_video_format generation_format_{};
 
     /**
-     * The remote playback volume in [0, 1] for the current or next connection.
-     */
-    float volume_ = 0;
-
-    /**
-     * Protects playback configuration and its adapter binding independently of lifecycle waits.
-     */
-    mutable std::mutex playback_mutex_;
-
-    /**
-     * The allocated playback adapter, detached before room leave starts draining native callbacks.
-     */
-    std::shared_ptr<RtcManaging> playback_rtc_;
-
-    /**
      * The uplink and downlink quality policies and adaptation setting.
      */
     QualityController quality_;
@@ -408,11 +352,6 @@ class StreamController {
      * The last levels committed while adaptation was enabled, used when persistence is not configured.
      */
     int cached_quality_[2]{2, 2};
-
-    /**
-     * Whether this controller's output listener requires native result-user PCM observation.
-     */
-    bool remote_media_enabled_ = false;
 
     /**
      * The uplink bitrate limits and degradation preference specified by your app.

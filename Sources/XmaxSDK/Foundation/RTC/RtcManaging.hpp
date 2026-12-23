@@ -32,9 +32,6 @@ class RtcManaging {
      */
     virtual ~RtcManaging() = default;
 
-    /** The adapter can deliver per-user PCM independently of its speaker gain. */
-    virtual bool sdk_playback() const noexcept { return false; }
-
     /**
      * Initializes native RTC with encoding, audio policy, and callbacks, then waits for room join.
      *

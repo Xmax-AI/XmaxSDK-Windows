@@ -230,32 +230,25 @@ await realtime.CloseAsync();
 
 The realtime controller owns local audio playback. Attach the result video track to your view as usual. Call `await realtime.SetRemoteVolumeAsync(1f)` to enable local monitoring. It starts muted. The video view can be detached without stopping audio.
 
-For a second destination, choose a **playback** endpoint from `await MediaDevices.ListAudioOutputDevicesAsync()`. Pass the selected endpoint ID and your video callback to the following helper. Keep the returned handle alive for as long as that output is needed.
+The result view, local speaker and playback callback share one clock. Register before generation or replace a listener while connected.
 
 ```csharp
-static async Task<RealtimeMediaOutput> OpenMeetingOutputAsync(
-    IXmaxRealtimeManaging realtime, string endpointId, Action<RealtimeVideoFrame> publish)
+await realtime.SetRemotePlaybackOffsetAsync(0);
+await realtime.SetRemoteMediaFrameListenerAsync(RealtimeMediaFrameDelivery.Playback, packet =>
 {
-    return await realtime.CreateMediaOutputAsync(new MediaOutputOptions
+    using (packet)
     {
-        Audio = AudioTarget.Device(endpointId),
-        Volume = 1f,
-        SyncOffsetMilliseconds = 0,
-        OnVideoFrame = frame =>
-        {
-            using (frame) publish(frame);
-        }
-    });
-}
+        if (packet is RealtimeVideoFrame video) PublishToCamera(video);
+        if (packet is RealtimeAudioFrame audio) WriteToCable(audio);
+    }
+});
 ```
 
-Use `await using` for the handle. The callback runs on a worker and receives the latest due frame. Copy any pixels needed after the callback returns. Keep the callback short. Use `SetRemoteMediaFrameListenerAsync` separately if you need the decoded media for analysis or recording.
-
-- Each output has independent gain and buffering. Pass a new options record to `UpdateAsync` to change settings. Positive offsets delay audio, negative offsets delay video, up to 5000 ms in either direction.
-- `AudioTarget.None` selects video only. `AudioTarget.SystemDefault` follows system changes. An explicitly selected device never falls back to the speakers. Initial device errors fail creation. During playback, monitor `StatusChanged` for `AudioUnavailable`.
-- `GetStatistics()` distinguishes measured device position from estimates. Its sync error measures video delivery against the output clock, excluding downstream rendering and network latency.
-- Disconnecting clears buffered data. The output can follow a new result stream until disposed or the controller is closed. After `CloseAsync`, create new outputs.
-- Native consumers can use `xmax::realtime::create_media_output` and poll `acquire_video()`. Custom audio engines can pull PCM with `render_audio()` or implement `IAudioPlaybackSink` in .NET.
+- Consume playback packets as they arrive. Presentation time uses the local monotonic clock. The audio is interleaved stereo PCM16 before speaker gain, including when muted. Check the sample rate and discontinuity on each packet.
+- Positive offsets delay audio. Negative offsets delay video when audio is present. Supply the complete signed correction in milliseconds, clamped to ±5000.
+- The application owns virtual devices and any device-format conversion. Avoid a second presentation timer.
+- For recording or analysis use `SetRemoteMediaFrameListenerAsync(listener)`, equivalent to `Immediate`. The two modes have independent bounded serial queues. Return promptly. Dispose every packet or transfer ownership to a worker.
+- Pass `null` for a mode to remove just that callback. Full close clears both. An in-flight callback can finish after removal.
 
 <br>
 

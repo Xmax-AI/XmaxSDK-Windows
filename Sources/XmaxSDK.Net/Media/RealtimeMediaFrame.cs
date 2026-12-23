@@ -12,9 +12,9 @@ using Xmax.SDK.Interop;
 
 namespace Xmax.SDK;
 
-/// <summary>An owned remote packet on the shared receiver rendering timeline.</summary>
+/// <summary>An owned remote packet delivered on the receiver or playback clock.</summary>
 /// <remarks>Dispose the packet after use or transfer ownership. Delivery is serialized.
-/// Schedule both tracks by presentation time and check for discontinuities.</remarks>
+/// Check for discontinuities. Playback packets are due on arrival and must not be scheduled again.</remarks>
 public abstract class RealtimeMediaFrame : IDisposable
 {
     private protected NativeHandle Handle { get; }
@@ -25,7 +25,7 @@ public abstract class RealtimeMediaFrame : IDisposable
     /// <summary>Gets whether the track begins a run, changes clock or format, or follows discarded output.</summary>
     public bool IsDiscontinuous { get; }
 
-    /// <summary>Gets the presentation time on the common receiver timeline.</summary>
+    /// <summary>Gets the receiver timestamp for Immediate or the host deadline for Playback.</summary>
     public MediaTime PresentationTime { get; }
 
     /// <summary>Gets the exact audio duration or a suggested video duration, which may be unavailable.</summary>

@@ -269,18 +269,6 @@ xmax_model_info selected_model_info(const char* model) {
 
 } // namespace
 
-struct xmax_media_output_impl {
-    std::shared_ptr<RealtimeMediaOutput> route;
-};
-
-static OutputOptions playback_options(const xmax_media_output_options* value) {
-    sized(value);
-    require(value->video_enabled == 0 || value->video_enabled == 1,
-            XMAX_INVALID_ARGUMENT, "Invalid output video flag");
-    return {value->audio_target, value->device_id ? value->device_id : "",
-            value->volume, value->sync_offset_ms, value->video_enabled != 0};
-}
-
 extern "C" {
 
 /**
@@ -953,61 +941,11 @@ xmax_result XMAX_CALL xmax_media_list_cameras(xmax_camera_list* devices) {
     });
 }
 
-xmax_result XMAX_CALL xmax_media_list_audio_outputs(xmax_camera_list* devices) {
-    if (devices) *devices = nullptr;
-    return protect(__func__, [&] {
-        handle(devices);
-        *devices = new xmax_camera_list_impl{list_playback_devices()};
-    });
-}
-
-xmax_result XMAX_CALL xmax_realtime_create_media_output(
-    xmax_realtime realtime, const xmax_media_output_options* options, xmax_media_output* output
-) {
-    if (output) *output = nullptr;
+xmax_result XMAX_CALL xmax_realtime_set_remote_playback_offset(xmax_realtime realtime, int32_t milliseconds) {
     return protect(__func__, [&] {
         handle(realtime);
-        handle(output);
-        *output = new xmax_media_output_impl{realtime->session->create_output(playback_options(options))};
+        realtime->session->playback_offset(milliseconds);
     });
-}
-
-xmax_result XMAX_CALL xmax_media_output_update(xmax_media_output output, const xmax_media_output_options* options) {
-    return protect(__func__, [&] {
-        handle(output);
-        output->route->update(playback_options(options));
-    });
-}
-
-xmax_result XMAX_CALL xmax_media_output_acquire_video(xmax_media_output output, xmax_media_frame* frame) {
-    if (frame) *frame = nullptr;
-    return protect(__func__, [&] {
-        handle(output);
-        handle(frame);
-        auto packet = output->route->video();
-        if (packet) *frame = new xmax_media_frame_impl{std::move(packet)};
-    });
-}
-
-xmax_result XMAX_CALL xmax_media_output_render_audio(xmax_media_output output, xmax_media_audio_request* request) {
-    return protect(__func__, [&] {
-        handle(output);
-        sized(request);
-        output->route->render(*request);
-    });
-}
-
-xmax_result XMAX_CALL xmax_media_output_get_stats(xmax_media_output output, xmax_media_output_stats* stats) {
-    return protect(__func__, [&] {
-        handle(output);
-        sized(stats);
-        *stats = output->route->stats();
-    });
-}
-
-void XMAX_CALL xmax_media_output_release(xmax_media_output output) {
-    if (output) output->route->close();
-    delete output;
 }
 
 xmax_result XMAX_CALL xmax_media_list_microphones(xmax_camera_list* devices) {
@@ -2591,12 +2529,20 @@ xmax_result XMAX_CALL xmax_realtime_set_remote_media_frame_listener(
     xmax_realtime realtime,
     const xmax_remote_media_listener* listener
 ) {
+    return xmax_realtime_set_remote_media_frame_listener_for_delivery(realtime, XMAX_MEDIA_DELIVERY_IMMEDIATE, listener);
+}
+
+xmax_result XMAX_CALL xmax_realtime_set_remote_media_frame_listener_for_delivery(
+    xmax_realtime realtime, xmax_media_frame_delivery delivery, const xmax_remote_media_listener* listener
+) {
     return protect(
         __func__,
         [&] {
             handle(realtime);
+            require(delivery == XMAX_MEDIA_DELIVERY_IMMEDIATE || delivery == XMAX_MEDIA_DELIVERY_PLAYBACK,
+                    XMAX_INVALID_ARGUMENT, "Unknown remote frame delivery mode");
             if (!listener) {
-                realtime->session->media_listener({});
+                realtime->session->media_listener({}, delivery);
                 return;
             }
             sized(listener);
@@ -2614,7 +2560,7 @@ xmax_result XMAX_CALL xmax_realtime_set_remote_media_frame_listener(
                     context->listener.user_data,
                     &borrowed
                 );
-            });
+            }, delivery);
             context->adopted = true;
         }
     );

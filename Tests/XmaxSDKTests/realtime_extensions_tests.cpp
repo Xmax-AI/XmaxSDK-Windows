@@ -423,6 +423,69 @@ static void shared_media_timeline() {
     CHECK(values.size() == 12 && values[11]->stream_id != current_stream);
 }
 
+static void shared_scheduled_delivery() {
+    CollectedFrames scheduled;
+    std::promise<void> entered, resume;
+    auto gate = resume.get_future().share();
+    RemoteMediaFrameDispatcher dispatcher;
+    dispatcher.listener([&](auto) {
+        entered.set_value();
+        gate.wait_for(3s);
+    });
+    dispatcher.listener([&](auto frame) { scheduled.add(std::move(frame)); }, XMAX_MEDIA_DELIVERY_PLAYBACK);
+    dispatcher.bind(1);
+    auto pixels = std::make_shared<Frame>(video());
+    dispatcher.video(pixels, 1);
+    CHECK(entered.get_future().wait_for(3s) == std::future_status::ready);
+    // An occupied Immediate callback cannot block the playback clock or the preview.
+    auto frames = scheduled.wait(1);
+    resume.set_value();
+    CHECK(frames[0]->video == pixels && dispatcher.player().take_video() == pixels);
+    CHECK(frames[0]->discontinuous);
+    dispatcher.listener({});
+    CHECK(dispatcher.has_listener());
+
+    // The next frame is not due until long after this binding is replaced.
+    dispatcher.video(std::make_shared<Frame>(video(1900000)), 1);
+    dispatcher.unbind(2);
+    dispatcher.bind(3);
+    dispatcher.audio(audio(), 1);
+    dispatcher.video(pixels, 1);
+    dispatcher.audio(audio(0), 3); // Missing RTC timestamp, host fallback, no device or view.
+    frames = scheduled.wait(2);
+    CHECK(!dispatcher.player().take_video());
+    CHECK(frames[1]->type == XMAX_MEDIA_AUDIO && frames[1]->discontinuous);
+    CHECK(frames[1]->stream_id != frames[0]->stream_id && frames[1]->audio.channels == 2);
+    CHECK(frames[1]->audio.data[480] != 0 && frames[1]->audio.data[481] != 0);
+    dispatcher.listener({}, XMAX_MEDIA_DELIVERY_PLAYBACK);
+    CHECK(!dispatcher.has_listener());
+}
+
+static void stalled_playback_callback() {
+    CollectedFrames collected;
+    std::promise<void> entered, release;
+    auto gate = release.get_future().share();
+    RemoteMediaFrameDispatcher dispatcher;
+    bool first = true;
+    dispatcher.listener([&](auto frame) {
+        if (std::exchange(first, false)) {
+            entered.set_value();
+            gate.wait_for(3s);
+        }
+        collected.add(std::move(frame));
+    }, XMAX_MEDIA_DELIVERY_PLAYBACK);
+    dispatcher.bind(1);
+    dispatcher.audio(audio(1000), 1);
+    dispatcher.audio(audio(1010), 1);
+    CHECK(entered.get_future().wait_for(3s) == std::future_status::ready);
+    std::this_thread::sleep_for(180ms); // No more arrivals to evict the backlog.
+    release.set_value();
+    dispatcher.audio(audio(1300), 1);
+    const auto frames = collected.wait(2);
+    CHECK(frames[1]->presentation_time.value - frames[0]->presentation_time.value >= 200000);
+    CHECK(frames[1]->discontinuous);
+}
+
 static void bounded_media_queue(bool byte_limit) {
     CollectedFrames collected;
     std::promise<void> entered, release;
@@ -646,19 +709,8 @@ static void XMAX_CALL release_media_context(void* context) {
     delete value;
 }
 
-struct ObservedRtc : FakeRtc {
-    bool fail_observation = false;
-    void observe_remote_media(bool enabled) override {
-        require(!enabled || !fail_observation, XMAX_RTC_ERROR, "Observation unavailable");
-        FakeRtc::observe_remote_media(enabled);
-    }
-};
-
 static void local_playback_bridge() {
-    struct PlayerRtc final : ObservedRtc {
-        bool sdk_playback() const noexcept override { return true; }
-    };
-    auto rtc = std::make_shared<PlayerRtc>();
+    auto rtc = std::make_shared<FakeRtc>();
     auto native = new xmax_realtime_impl(std::make_unique<XmaxRealtimeManager>(api(), [rtc] { return rtc; }));
     xmax::realtime controller(native);
     controller.remote_video_beauty(std::nullopt);
@@ -679,54 +731,56 @@ static void local_playback_bridge() {
 }
 
 static void playback_bridge() {
-    auto rtc = std::make_shared<ObservedRtc>();
+    auto rtc = std::make_shared<FakeRtc>();
     auto native = new xmax_realtime_impl(std::make_unique<XmaxRealtimeManager>(api(), [rtc] { return rtc; }));
     xmax::realtime controller(native);
     controller.remote_video_beauty(std::nullopt);
-    xmax_media_output_options options{sizeof(options), XMAX_AUDIO_TARGET_CUSTOM, nullptr, 1.f, 0, 1};
-    auto main = controller.create_media_output(options);
-    options.volume = 0;
-    auto muted = controller.create_media_output(options);
-    CHECK(!main.statistics().active);
+    auto immediate = std::make_shared<MediaProbe>();
+    auto playback = std::make_shared<MediaProbe>();
+    controller.remote_media_listener([immediate](xmax::media_frame frame) { immediate->add(std::move(frame)); });
+    controller.remote_media_listener(XMAX_MEDIA_DELIVERY_PLAYBACK,
+        [playback](xmax::media_frame frame) { playback->add(std::move(frame)); });
+    controller.remote_playback_offset(-20);
     controller.prepare({640, 480, 30});
     controller.connect(controller.local_stream());
-    auto probe = std::make_shared<MediaProbe>();
-    controller.remote_media_listener([probe](xmax::media_frame frame) { probe->add(std::move(frame)); });
-    rtc->callbacks.audio(audio());
-    probe->wait(1);
-    controller.remote_media_listener({});
     controller.volume(0);
-    CHECK(rtc->observing_media);
-    for (int i = 1; i < 40; ++i) rtc->callbacks.audio(audio(0));
+    const auto start = Clock::now();
+    rtc->callbacks.audio(audio());
     rtc->callbacks.frame(video());
-    CHECK(main.statistics().stream_id == muted.statistics().stream_id);
-    int16_t samples[960]{};
-    xmax_media_audio_request request{};
-    request.struct_size = sizeof(request);
-    request.frames = 480;
-    request.sample_rate = 48000;
-    request.channels = 2;
-    request.first_sample_delay_us = 80000;
-    request.data = reinterpret_cast<uint8_t*>(samples);
-    request.capacity = sizeof(samples);
-    request.revision = main.statistics().revision;
-    main.render_audio(request);
-    CHECK(samples[480] > 0);
-    request.revision = muted.statistics().revision;
-    muted.render_audio(request);
-    CHECK(samples[480] == 0);
-    eventually([&] { return main.acquire_video().get() != nullptr; });
-    CHECK(muted.acquire_video().get() != nullptr);
-    CHECK(!main.acquire_video().get());
+    immediate->wait(2);
+    controller.remote_media_listener({});
+    CHECK(rtc->observing_media);
+    for (int i = 1; i < 30; ++i) rtc->callbacks.audio(audio(0));
+    playback->wait(2);
+    eventually([&] {
+        std::lock_guard lock(playback->mutex);
+        bool audible = false, visible = false;
+        for (auto& packet : playback->frames) {
+            const auto value = packet.view();
+            CHECK(value.stream_id == immediate->frames.front().view().stream_id);
+            CHECK(value.presentation_time.timescale == 1000000);
+            if (value.type == XMAX_MEDIA_VIDEO) visible = value.video.planes[0][0] == 0x41;
+            else {
+                CHECK(value.audio.channels == 2);
+                for (size_t i = 0; i < value.audio.samples_per_channel * 4; ++i)
+                    audible |= value.audio.data[i] != 0;
+            }
+        }
+        return audible && visible;
+    });
+    CHECK(Clock::now() - start >= 80ms);
+    auto preview = native->session->acquire_frame();
+    CHECK(preview && preview->timestamp_us == 1000000);
+    CHECK(!native->session->acquire_frame());
+    controller.remote_media_listener(XMAX_MEDIA_DELIVERY_PLAYBACK, {});
+    CHECK(rtc->observing_media);
     controller.disconnect();
-    CHECK(!main.statistics().active && !muted.statistics().active);
-    CHECK(!main.acquire_video().get());
+    CHECK(!native->session->acquire_frame());
     controller.close();
-    CHECK(main.statistics().closed && muted.statistics().closed);
 }
 
 static void public_media_bridge() {
-    auto rtc = std::make_shared<ObservedRtc>();
+    auto rtc = std::make_shared<FakeRtc>();
     auto probe = std::make_shared<MediaProbe>();
     auto native = new xmax_realtime_impl(std::make_unique<XmaxRealtimeManager>(api(), [rtc] { return rtc; }));
     xmax::realtime controller(native);
@@ -751,16 +805,14 @@ static void public_media_bridge() {
     }
 
     // Failed registration keeps the old listener and leaves the new context caller-owned.
-    rtc->fail_observation = true;
     auto rejected_probe = std::make_shared<MediaProbe>();
     auto* rejected = new MediaContext{rejected_probe, native};
-    const xmax_remote_media_listener replacement{sizeof(replacement), media_callback, rejected, release_media_context};
-    CHECK(xmax_realtime_set_remote_media_frame_listener(native, &replacement) == XMAX_RTC_ERROR);
+    const xmax_remote_media_listener replacement{sizeof(replacement), nullptr, rejected, release_media_context};
+    CHECK(xmax_realtime_set_remote_media_frame_listener(native, &replacement) == XMAX_INVALID_ARGUMENT);
     CHECK(rejected_probe->released == 0 && probe->released == 0);
     delete rejected;
     rtc->callbacks.audio(audio(1010));
     probe->wait(3);
-    rtc->fail_observation = false;
 
     const auto previous = rtc->callbacks;
     controller.disconnect();
@@ -791,7 +843,7 @@ static void public_media_bridge() {
         CHECK(retained.view().is_discontinuous);
     }
     controller.remote_media_listener({});
-    CHECK(!rtc->observing_media && rtc->remote_volume == 0);
+    CHECK(rtc->observing_media && rtc->remote_volume == 0);
     controller.close();
     controller = xmax::realtime();
     // Retained packets remain usable after their realtime controller has been destroyed.
@@ -1130,6 +1182,8 @@ int main() {
         bounded_media_queue(false);
         bounded_media_queue(true);
         listener_replacement_and_reentrancy();
+        shared_scheduled_delivery();
+        stalled_playback_callback();
         external_video_entry_contracts();
         public_options_and_external_sink();
         public_camera_creation_validation();

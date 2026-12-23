@@ -241,11 +241,34 @@ static void quality_policy() {
     stream.adaptive(false);
     CHECK(stream.observe_quality(0, 4, stamp + .003, cancel).empty());
 }
+static void playback_subscription_failure() {
+    struct Probe : FakeRtc {
+        bool reject = true;
+        void observe_remote_media(bool enabled) override {
+            require(!enabled || !reject, XMAX_RTC_ERROR, "PCM observation failed");
+            FakeRtc::observe_remote_media(enabled);
+        }
+    };
+    auto rtc = std::make_shared<Probe>();
+    Config config;
+    config.key = "test";
+    auto api = std::make_shared<ApiService>(config, std::make_shared<FakeHttp>());
+    XmaxRealtimeManager sdk(api, [rtc] { return rtc; });
+    sdk.prepare({1920, 1024, 30});
+    sdk.volume(.25f);
+    expect_error(XMAX_RTC_ERROR, [&] { sdk.connect(false); });
+    CHECK(rtc->remote_volume == 0 && rtc->leaves == 1 && sdk.volume() == .25f);
+    rtc->reject = false;
+    sdk.connect(false);
+    CHECK(rtc->observing_media && rtc->remote_volume == 0 && sdk.volume() == .25f);
+    sdk.disconnect(true);
+}
+
 static void playback_policy_before_join() {
     struct Probe : FakeRtc {
         void join_room(const RtcRoomJoinConfiguration& connection, VideoEncodingConfiguration format, bool mic,
                   RtcEventListener callbacks, const Cancel& cancel) override {
-            CHECK(remote_volume == .25f);
+            CHECK(remote_volume == 0);
             FakeRtc::join_room(connection, format, mic, std::move(callbacks), cancel);
         }
     };
@@ -297,7 +320,7 @@ static void playback_volume_during_startup() {
     const auto retained = volume.get();
 
     CHECK(pending == std::future_status::ready && retained == .75f);
-    CHECK(sdk.volume() == .75f && rtc->remote_volume == .75f);
+    CHECK(sdk.volume() == .75f && rtc->remote_volume == 0);
     CHECK(sdk.state_snapshot().state == XMAX_GENERATING);
     xmax_event event{};
     while (sdk.poll(event))
@@ -360,13 +383,13 @@ static void playback_volume_during_first_frame_wait() {
     const auto retained = volume.get();
 
     CHECK(waiting && completed == std::future_status::ready && retained == .4f);
-    CHECK(rtc->remote_volume == .4f);
+    CHECK(sdk.volume() == .4f && rtc->remote_volume == 0);
     CHECK(sdk.state_snapshot().state == XMAX_GENERATING);
     sdk.disconnect(true);
 }
 
 /**
- * Checks that callback draining detaches playback updates and that the next adapter receives the latest value.
+ * Checks that room teardown cannot block monitor updates or unmute either RTC adapter.
  */
 static void playback_volume_during_room_release() {
     /**
@@ -413,19 +436,22 @@ static void playback_volume_during_room_release() {
     auto first = std::make_shared<Probe>();
     auto second = std::make_shared<FakeRtc>();
     int allocations = 0;
-    StreamController stream([&]() -> std::shared_ptr<RtcManaging> { return allocations++ == 0 ? first : second; });
-    stream.volume(.25f);
-    stream.allocate();
-    stream.join({"a", "r", "u", "t", "b"}, {1920, 1024, 30}, false, {}, [] { return false; });
+    Config config;
+    config.key = "test";
+    auto api = std::make_shared<ApiService>(config, std::make_shared<FakeHttp>());
+    XmaxRealtimeManager sdk(api, [&]() -> std::shared_ptr<RtcManaging> { return allocations++ == 0 ? first : second; });
+    sdk.volume(.25f);
+    sdk.prepare({1920, 1024, 30});
+    sdk.connect(false);
     const auto previous_calls = first->volume_calls.load();
-    auto stop = std::async(std::launch::async, [&] { stream.stop(); });
+    auto stop = std::async(std::launch::async, [&] { sdk.disconnect(false); });
     const auto deadline = Clock::now() + std::chrono::seconds(5);
     while (!first->draining && Clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     const bool draining = first->draining;
     auto volume = std::async(std::launch::async, [&] {
-        stream.volume(.55f);
-        return stream.volume();
+        sdk.volume(.55f);
+        return sdk.volume();
     });
     const auto completed = volume.wait_for(std::chrono::seconds(1));
     first->held = false;
@@ -433,17 +459,16 @@ static void playback_volume_during_room_release() {
     const auto retained = volume.get();
 
     CHECK(draining && completed == std::future_status::ready && retained == .55f);
-    CHECK(first->volume_calls == previous_calls && first->remote_volume == .25f);
-    stream.allocate();
-    stream.join({"a", "r", "u", "t", "b"}, {1920, 1024, 30}, false, {}, [] { return false; });
-    CHECK(second->remote_volume == .55f);
-    stream.volume(.8f);
-    CHECK(second->remote_volume == .8f && first->volume_calls == previous_calls);
-    stream.stop();
+    CHECK(previous_calls == 1 && first->volume_calls == previous_calls && first->remote_volume == 0);
+    sdk.connect(false);
+    CHECK(second->remote_volume == 0 && sdk.volume() == .55f);
+    sdk.volume(.8f);
+    CHECK(sdk.volume() == .8f && second->remote_volume == 0 && first->volume_calls == previous_calls);
+    sdk.disconnect(true);
 }
 
 /**
- * Checks volume validation and native failures without replacing the active generation or last value.
+ * Only local monitoring changes during a session. Native volume failures cannot affect it.
  */
 static void playback_volume_failure_preserves_generation() {
     /**
@@ -478,16 +503,15 @@ static void playback_volume_failure_preserves_generation() {
 
     for (const auto invalid : {-.1f, 1.1f, std::numeric_limits<float>::quiet_NaN()})
         expect_error(XMAX_INVALID_ARGUMENT, [&] { sdk.volume(invalid); });
+    CHECK(sdk.volume() == .25f && rtc->remote_volume == 0);
     rtc->reject = true;
-    expect_error(XMAX_RTC_ERROR, [&] { sdk.volume(.75f); });
-    CHECK(sdk.volume() == .25f && rtc->remote_volume == .25f);
+    sdk.volume(.75f);
+    CHECK(sdk.volume() == .75f && rtc->remote_volume == 0);
     CHECK(sdk.state_snapshot().state == XMAX_GENERATING);
-
-    rtc->reject = false;
     sdk.volume(0);
-    CHECK(rtc->remote_volume == 0);
+    CHECK(sdk.volume() == 0 && rtc->remote_volume == 0);
     sdk.volume(1);
-    CHECK(rtc->remote_volume == 1);
+    CHECK(sdk.volume() == 1 && rtc->remote_volume == 0);
     sdk.disconnect(true);
 }
 static void long_signaling_keepalive() {
@@ -611,6 +635,7 @@ int main() {
              {"playback volume independent of startup", playback_volume_during_startup},
              {"playback volume independent of result-frame waits", playback_volume_during_first_frame_wait},
              {"playback volume independent of RTC callback draining", playback_volume_during_room_release},
+             {"playback subscription failure and reconnect", playback_subscription_failure},
              {"playback volume failure preserves generation", playback_volume_failure_preserves_generation}}) {
         try {
             test.second();

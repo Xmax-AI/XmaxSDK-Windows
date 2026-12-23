@@ -12,7 +12,6 @@
 #include "Foundation/Logging/XmaxLogger.hpp"
 #include "Foundation/Runtime/RuntimeInfo.hpp"
 #include "Stream/Encoding/EncodingBitratePolicy.hpp"
-#include <cmath>
 
 namespace xmax::detail {
 
@@ -32,11 +31,8 @@ void StreamController::allocate() {
     room_.bind(rtc);
     rtc_ = rtc;
     encoding_.provider(rtc->provider());
-    {
-        std::lock_guard<std::mutex> lock(playback_mutex_);
-        rtc->set_remote_audio_volume(rtc->sdk_playback() ? 0.f : volume_);
-        playback_rtc_.swap(rtc);
-    }
+    // Always receive pre-mix PCM. Only the shared player may drive a speaker.
+    rtc->set_remote_audio_volume(0.f);
 }
 
 /**
@@ -97,7 +93,7 @@ void StreamController::join(
         std::move(callbacks),
         cancel
     );
-    rtc_->observe_remote_media(remote_media_enabled_ || rtc_->sdk_playback());
+    rtc_->observe_remote_media(true);
     std::atomic_store(&media_rtc_, rtc_);
     XmaxLogger::write(
         LogCategory::Stream,
@@ -260,13 +256,6 @@ void StreamController::stop_generation(
  * Disconnects media-thread RTC access, leaves the room, and clears signaling state.
  */
 void StreamController::stop() noexcept {
-    std::shared_ptr<RtcManaging> retired_playback;
-    {
-        std::lock_guard<std::mutex> lock(playback_mutex_);
-        retired_playback = std::move(playback_rtc_);
-    }
-    retired_playback.reset();
-
     room_.cancel_commands();
     if (room_.joined() && !room_.task.empty()) {
         try {
@@ -298,25 +287,6 @@ void StreamController::push(
 ) {
     if (auto rtc = std::atomic_load(&media_rtc_))
         rtc->push_external_video_frame(frame);
-}
-
-/**
- * Sets and retains the remote playback volume for the current or next connection.
- *
- * @param[in] value A finite volume in [0, 1]; 0 mutes playback.
- */
-void StreamController::volume(
-    float value
-) {
-    require(
-        std::isfinite(value) && value >= 0 && value <= 1,
-        XMAX_INVALID_ARGUMENT,
-        "Volume must be between 0 and 1"
-    );
-    std::lock_guard<std::mutex> lock(playback_mutex_);
-    if (playback_rtc_ && !playback_rtc_->sdk_playback())
-        playback_rtc_->set_remote_audio_volume(value);
-    volume_ = value;
 }
 
 /**

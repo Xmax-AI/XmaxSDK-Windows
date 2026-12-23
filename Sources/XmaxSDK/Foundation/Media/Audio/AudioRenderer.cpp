@@ -51,24 +51,11 @@ class WasapiRenderer final : public AudioRenderer {
     bool started_ = false;
 
   public:
-    explicit WasapiRenderer(const std::string& id) {
+    WasapiRenderer() {
         check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
                                IID_PPV_ARGS(&devices_)));
         ComPtr<IMMDevice> endpoint;
-        if (id.empty()) {
-            check(devices_->GetDefaultAudioEndpoint(eRender, eConsole, &endpoint));
-        } else {
-            int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, id.c_str(), -1, nullptr, 0);
-            require(length > 1, XMAX_INVALID_ARGUMENT, "Invalid render device id");
-            std::wstring text(size_t(length), L'\0');
-            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, id.c_str(), -1, text.data(), length);
-            check(devices_->GetDevice(text.c_str(), &endpoint));
-            ComPtr<IMMEndpoint> type;
-            check(endpoint.As(&type));
-            EDataFlow flow{};
-            check(type->GetDataFlow(&flow));
-            require(flow == eRender, XMAX_INVALID_ARGUMENT, "Expected a playback device, not a microphone");
-        }
+        check(devices_->GetDefaultAudioEndpoint(eRender, eConsole, &endpoint));
         id_ = endpoint_id(endpoint.Get());
         check(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_INPROC_SERVER, nullptr, &client_));
         WAVEFORMATEX* mix = nullptr;
@@ -97,7 +84,13 @@ class WasapiRenderer final : public AudioRenderer {
         if (started_) { client_->Stop(); client_->Reset(); }
     }
 
-    std::string id() const override { return id_; }
+    void clear() override {
+        if (started_) check(client_->Stop());
+        started_ = false;
+        check(client_->Reset());
+        written_ = 0;
+        presentation_ = {};
+    }
 
     bool still_default() const override {
         ComPtr<IMMDevice> current;
@@ -105,15 +98,14 @@ class WasapiRenderer final : public AudioRenderer {
                id_ == endpoint_id(current.Get());
     }
 
-    bool write(const Fill& fill) override {
+    void write(const Fill& fill) override {
         UINT32 padding = 0;
         check(client_->GetCurrentPadding(&padding));
-        if (padding >= buffer_) return true;
+        if (padding >= buffer_) return;
         const auto count = buffer_ - padding;
-        if (count < UINT32(rate_ / 250)) return true;
+        if (count < UINT32(rate_ / 250)) return;
         const int64_t now = playback_now_us();
         int64_t delay = int64_t(padding) * 1000000 / rate_;
-        bool measured = false;
         UINT64 position = 0, qpc = 0;
         // Device position and QPC describe the same instant. On underrun the
         // device can advance past written frames, so fall back to padding.
@@ -124,7 +116,6 @@ class WasapiRenderer final : public AudioRenderer {
             if (age >= 0 && age < 50000) projected -= age;
             if (projected >= 0 && std::abs(projected - delay) < 25000) {
                 delay = projected;
-                measured = true;
             } else if (!padding) {
                 written_ = int64_t(double(position) * rate_ / frequency_);
             }
@@ -132,25 +123,24 @@ class WasapiRenderer final : public AudioRenderer {
         BYTE* bytes = nullptr;
         check(renderer_->GetBuffer(count, &bytes));
         const auto first = presentation_.schedule(now, delay, count, rate_);
-        if (!fill(reinterpret_cast<int16_t*>(bytes), int(count), rate_, channels_, first, measured)) {
-            renderer_->ReleaseBuffer(0, 0);
-            return false;
+        if (!fill(reinterpret_cast<int16_t*>(bytes), int(count), rate_, channels_, first)) {
+            check(renderer_->ReleaseBuffer(0, 0));
+            return;
         }
         check(renderer_->ReleaseBuffer(count, 0));
         if (!started_) { check(client_->Start()); started_ = true; }
         written_ += count;
-        return true;
     }
 };
 } // namespace
 
-std::unique_ptr<AudioRenderer> AudioRenderer::open(const std::string& id) {
-    return std::make_unique<WasapiRenderer>(id);
+std::unique_ptr<AudioRenderer> AudioRenderer::open() {
+    return std::make_unique<WasapiRenderer>();
 }
 } // namespace xmax::detail
 #else
 namespace xmax::detail {
-std::unique_ptr<AudioRenderer> AudioRenderer::open(const std::string&) {
+std::unique_ptr<AudioRenderer> AudioRenderer::open() {
     throw Error(XMAX_UNSUPPORTED, "No playback device backend on this platform");
 }
 } // namespace xmax::detail

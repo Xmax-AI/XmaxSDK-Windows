@@ -35,7 +35,7 @@ struct RemoteMediaFrame {
     bool discontinuous = true;
 
     /**
-     * The packet's time on the common receiver rendering timeline.
+     * The receiver timestamp or the scheduled host presentation time.
      */
     xmax_media_time presentation_time{};
 

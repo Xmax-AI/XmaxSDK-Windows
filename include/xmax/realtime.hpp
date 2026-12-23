@@ -14,7 +14,6 @@
 #include "error.hpp"
 #include "frame.hpp"
 #include "media_frame.hpp"
-#include "media_output.hpp"
 #include "external_frame_sink.hpp"
 #include <functional>
 #include <memory>
@@ -35,11 +34,9 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
 
   public:
 
-    /** Adds a synchronized destination independent of the frame listener and local volume. */
-    media_output create_media_output(const xmax_media_output_options& options) const {
-        xmax_media_output value = nullptr;
-        check(xmax_realtime_create_media_output(get(), &options, &value));
-        return media_output(value);
+    /** Adjusts preview, local monitoring and scheduled delivery together. */
+    void remote_playback_offset(int32_t milliseconds) {
+        check(xmax_realtime_set_remote_playback_offset(get(), milliseconds));
     }
 
     /** Takes ownership of a C realtime handle and assigns an identity to its media streams. */
@@ -234,9 +231,14 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
     void remote_media_listener(
         std::function<void(media_frame)> listener
     ) {
+        remote_media_listener(XMAX_MEDIA_DELIVERY_IMMEDIATE, std::move(listener));
+    }
+
+    /** Replaces only the selected delivery mode. Playback frames are already due. */
+    void remote_media_listener(xmax_media_frame_delivery delivery, std::function<void(media_frame)> listener) {
         if (!listener) {
-            check(xmax_realtime_set_remote_media_frame_listener(
-                get(),
+            check(xmax_realtime_set_remote_media_frame_listener_for_delivery(
+                get(), delivery,
                 nullptr
             ));
             return;
@@ -256,8 +258,8 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
             context.get(),
             [](void* user_data) { delete static_cast<std::function<void(media_frame)>*>(user_data); }
         };
-        check(xmax_realtime_set_remote_media_frame_listener(
-            get(),
+        check(xmax_realtime_set_remote_media_frame_listener_for_delivery(
+            get(), delivery,
             &registration
         ));
         context.release();

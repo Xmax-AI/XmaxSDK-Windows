@@ -264,7 +264,7 @@ void camera_stream_generation_lifecycle() {
     sdk.switch_camera("camera-two");
     CHECK(Clock::now() - switching >= 500ms);
     CHECK(sdk.local_stream_revision() == local && sdk.acquire_local_frame(local));
-    CHECK(sdk.acquire_result(remote, content_revision));
+    wait_until([&] { return !!sdk.acquire_result(remote, content_revision); });
     expect_error(XMAX_MEDIA_ERROR, [&] { sdk.switch_camera(""); });
     CHECK(sdk.state_snapshot().state == XMAX_READY && !sdk.acquire_frame(remote));
     CHECK(sdk.local_stream_revision() == local && sdk.read_video_track(local, true, format, nullptr, &device));

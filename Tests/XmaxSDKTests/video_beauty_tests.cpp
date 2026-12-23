@@ -83,7 +83,8 @@ static void shared_preview_and_media() {
     render.beauty(BeautyOptions{sizeof(BeautyOptions), 0, 0, 0, 0});
     render.bind(1); render.receive(*frame(123), 1);
     eventually([&] { return callbacks == 1; });
-    auto preview = render.acquire_frame();
+    std::shared_ptr<Frame> preview;
+    eventually([&] { preview = render.acquire_frame(); return !!preview; });
     CHECK(preview && preview == media && calls == 1 && preview->timestamp_us == 123 && preview->planes[0][0] == 77);
     render.shutdown_output();
 }

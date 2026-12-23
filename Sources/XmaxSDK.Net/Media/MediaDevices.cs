@@ -85,26 +85,4 @@ public static class MediaDevices
         }
         return Array.AsReadOnly(result.OrderBy(device => device.Name, StringComparer.CurrentCultureIgnoreCase).ToArray());
     }
-
-    /// <summary>Enumerates Windows playback endpoints, including virtual cable inputs.</summary>
-    public static Task<IReadOnlyList<AudioOutputDevice>> ListAudioOutputDevicesAsync(
-        CancellationToken cancellationToken = default
-    ) => Task.Run(ReadAudioOutputs, cancellationToken);
-
-    private static unsafe IReadOnlyList<AudioOutputDevice> ReadAudioOutputs()
-    {
-        NativeLibraryLoader.Initialize();
-        nint value = 0;
-        NativeError.Check(NativeMethods.xmax_media_list_audio_outputs(&value));
-        using var list = new NativeHandle(value, HandleKind.CameraList);
-        var result = new List<AudioOutputDevice>();
-        nuint count = NativeMethods.xmax_camera_list_count(value);
-        for (nuint index = 0; index < count; ++index)
-        {
-            var info = new xmax_camera_info { struct_size = (uint)sizeof(xmax_camera_info) };
-            NativeError.Check(NativeMethods.xmax_camera_list_get(value, index, &info));
-            result.Add(new(NativeError.Text(info.id), NativeError.Text(info.name), info.is_default != 0));
-        }
-        return Array.AsReadOnly(result.OrderBy(device => device.Name, StringComparer.CurrentCultureIgnoreCase).ToArray());
-    }
 }

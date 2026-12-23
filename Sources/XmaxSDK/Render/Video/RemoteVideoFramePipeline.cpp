@@ -28,9 +28,7 @@ void RemoteVideoFramePipeline::activate(
 
     token_ = token;
     latest_.reset();
-    received_ = false;
     active_ = true;
-    changed_.notify_all();
     XmaxLogger::write(
         LogCategory::Render,
         XMAX_LOG_DEBUG,
@@ -58,7 +56,6 @@ void RemoteVideoFramePipeline::deactivate(
     token_ = token;
     active_ = false;
     latest_.reset();
-    changed_.notify_all();
 }
 
 /**
@@ -72,42 +69,8 @@ void RemoteVideoFramePipeline::submit(
     Frame frame,
     uint64_t token
 ) {
-    submit_owned(
-        std::make_shared<Frame>(std::move(frame)),
-        token
-    );
-}
-
-/**
- * Shares already-owned pixels with the active mailbox without copying their buffers.
- *
- * @param[in] frame The owned read-only frame to share.
- * @param[in] token The producer's binding revision.
- *
- * @return Whether the active binding accepted this frame.
- */
-bool RemoteVideoFramePipeline::submit_owned(
-    std::shared_ptr<Frame> frame,
-    uint64_t token
-) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!active_ || token != token_)
-        return false;
-    latest_ = std::move(frame);
-    if (!std::exchange(received_, true))
-        changed_.notify_all();
-    return true;
-}
-
-void RemoteVideoFramePipeline::wait_ready(uint64_t token, Clock::time_point deadline, const Cancel& cancel) {
-    std::unique_lock<std::mutex> lock(mutex_);
-    for (;;) {
-        require(active_ && token_ == token && !cancel(), XMAX_CANCELLED, "Result video binding was cleared");
-        if (received_)
-            return;
-        require(Clock::now() < deadline, XMAX_TIMEOUT, "Remote video first frame timed out");
-        changed_.wait_until(lock, std::min(deadline, Clock::now() + std::chrono::milliseconds(20)));
-    }
+    if (active_ && token == token_) latest_ = std::make_shared<Frame>(std::move(frame));
 }
 
 /**

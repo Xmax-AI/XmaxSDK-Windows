@@ -63,6 +63,6 @@ public enum XmaxCapabilities : ulong
     /// </summary>
     MicrophoneAec = 256,
 
-    /// <summary>Independent synchronized playback destinations.</summary>
-    MediaOutput = 512
+    /// <summary>Shared preview, speaker and scheduled remote frame delivery.</summary>
+    RemotePlayback = 1024
 }

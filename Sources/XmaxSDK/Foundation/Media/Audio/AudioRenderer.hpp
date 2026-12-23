@@ -32,15 +32,15 @@ class AudioPresentationClock {
     int64_t next_ = 0;
 };
 
-// Owned and used on a single audio thread. An empty id follows the default render endpoint.
+// Owned and used on a single audio thread. Follows the default render endpoint.
 class AudioRenderer {
   public:
-    using Fill = std::function<bool(int16_t*, int, int, int, int64_t, bool)>;
+    using Fill = std::function<bool(int16_t*, int, int, int, int64_t)>;
     virtual ~AudioRenderer() = default;
-    virtual bool write(const Fill& fill) = 0;
+    virtual void write(const Fill& fill) = 0;
+    virtual void clear() = 0;
     virtual bool still_default() const = 0;
-    virtual std::string id() const = 0;
-    static std::unique_ptr<AudioRenderer> open(const std::string& id);
+    static std::unique_ptr<AudioRenderer> open();
 };
 
 } // namespace xmax::detail

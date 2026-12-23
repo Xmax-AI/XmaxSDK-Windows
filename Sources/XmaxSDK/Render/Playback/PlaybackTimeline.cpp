@@ -36,27 +36,26 @@ void PlaybackTimeline::reset() {
     last_source_ = -1;
     source_correction_ = 0;
     last_video_ = -1;
-    stats_.audio_us = stats_.video_us = -1;
-    stats_.have_residual = false;
     cursor_.reset();
     previous_gain_ = 0;
     ratio_ = 1;
 }
 
-void PlaybackTimeline::offset(int ms) {
-    if (ms * 1000LL == offset_us_) return;
-    const bool video_only = offset_us_ <= 0 && ms <= 0;
-    offset_us_ = ms * 1000LL;
+bool PlaybackTimeline::offset(int ms) {
+    const auto next = std::clamp(ms, -5000, 5000) * 1000LL;
+    if (next == offset_us_) return false;
+    const bool video_only = offset_us_ <= 0 && next <= 0;
+    offset_us_ = next;
     late_video_ = {};
-    stats_.have_residual = false;
     // Moving a video deadline must not reset the PCM cursor, drift or gain.
-    if (video_only) return;
+    if (video_only) return false;
     late_audio_ = {};
     submitted_until_ = -1;
     // Keep queued source frames. A configuration change invalidates only the mapping to
-    // samples already submitted to this destination, never the other destinations.
+    // samples already submitted to the speaker.
     cursor_.reset();
     previous_gain_ = 0;
+    return true;
 }
 
 void PlaybackTimeline::pop_video() {
@@ -92,7 +91,6 @@ void PlaybackTimeline::observe_arrival(bool video, int64_t pts, int64_t now) {
     if (cursor_) submitted_until_ = std::max(submitted_until_, *cursor_);
     cursor_.reset();
     previous_gain_ = 0;
-    stats_.have_residual = false;
     ++stats_.resets;
 }
 
@@ -114,22 +112,14 @@ void PlaybackTimeline::push(PlaybackPacket packet, int64_t now) {
     }
     const auto bytes = packet->byte_size();
     if (video) {
-        if (bytes > video_limit || pts <= last_video_ || (!video_.empty() && pts <= video_.back().pts)) {
-            ++stats_.skipped_video;
-            return;
-        }
+        if (bytes > video_limit || pts <= last_video_ || (!video_.empty() && pts <= video_.back().pts)) return;
         // Thin a long negative-offset queue instead of evicting every frame before it is due.
         const int64_t slots = std::clamp<int64_t>(video_limit / std::max<size_t>(bytes, 1), 3, 180);
-        const auto interval = (initial_buffer + (have_audio_ ? std::max<int64_t>(0, -offset_us_) : 0)) /
+        const auto interval = (initial_buffer + added_buffer_ + (have_audio_ ? std::max<int64_t>(0, -offset_us_) : 0)) /
                               (slots - 2);
-        if (!video_.empty() && pts - video_.back().pts < interval) {
-            ++stats_.skipped_video;
-            return;
-        }
-        while (!video_.empty() && (video_.size() >= 180 || video_bytes_ + bytes > video_limit)) {
+        if (!video_.empty() && pts - video_.back().pts < interval) return;
+        while (!video_.empty() && (video_.size() >= 180 || video_bytes_ + bytes > video_limit))
             pop_video();
-            ++stats_.skipped_video;
-        }
         observe_arrival(true, pts, now);
         video_bytes_ += bytes;
         video_.push_back({std::move(packet), pts});
@@ -183,21 +173,16 @@ PlaybackPacket PlaybackTimeline::video(int64_t now) {
     const auto deadline = have_audio_ ? audio_at(now) + offset_us_ : media_at(now);
     PlaybackPacket result;
     while (!video_.empty() && video_.front().pts <= deadline) {
-        if (result) ++stats_.skipped_video;
         result = video_.front().frame;
         last_video_ = video_.front().pts;
         pop_video();
     }
-    if (result) {
-        stats_.video_us = last_video_;
-        stats_.have_residual = cursor_ && now <= device_until_ + 100000;
-        stats_.residual_us = last_video_ - deadline;
-    }
+    if (result && deadline - last_video_ >= 500000) return {};
     return result;
 }
 
 int64_t PlaybackTimeline::render(int16_t* dest, int frames, int rate, int channels,
-                                 float volume, int64_t first_audible) {
+                                 int64_t first_audible) {
     std::fill_n(dest, size_t(frames) * channels, int16_t{0});
     if (!anchored_ || !have_audio_) return -1;
     // Compare the sample cursor to the media time at the *device* deadline, not the
@@ -216,16 +201,21 @@ int64_t PlaybackTimeline::render(int16_t* dest, int frames, int rate, int channe
     media_anchor_ = *cursor_;
     device_anchor_ = first_audible;
     device_until_ = first_audible + int64_t(frames) * 1000000 / rate;
+    // Compare both ends at the same microsecond precision as the packet timestamps.
+    const auto retire = [&] {
+        const double time = *cursor_ + 0.5;
+        while (!audio_.empty() && (time >= audio_.front().end ||
+               (audio_.size() > 1 && time >= audio_[1].pts))) pop_audio();
+    };
     for (int i = 0; i < frames; ++i, *cursor_ += step) {
-        const double at = *cursor_;
-        if (at < submitted_until_) continue;
-        while (!audio_.empty() && (at >= audio_.front().end ||
-               (audio_.size() > 1 && at >= audio_[1].pts))) pop_audio();
-        if (audio_.empty() || at < audio_.front().pts) {
-            if (at >= origin_) ++stats_.concealed_frames;
+        if (*cursor_ < submitted_until_) continue;
+        retire();
+        if (audio_.empty() || *cursor_ + 0.5 < audio_.front().pts) {
+            if (*cursor_ + 0.5 >= origin_) ++stats_.concealed_frames;
             previous_gain_ = 0;
             continue;
         }
+        const double at = std::max(*cursor_, double(audio_.front().pts));
         const auto& a = audio_.front().frame->audio;
         const auto end = audio_.front().end;
         const double pos = (at - audio_.front().pts) * a.samples_per_channel / (end - audio_.front().pts);
@@ -234,7 +224,7 @@ int64_t PlaybackTimeline::render(int16_t* dest, int frames, int rate, int channe
         const auto* following = audio_.size() > 1 && std::abs(audio_[1].pts - end) <= 1
                               ? &audio_[1].frame->audio : nullptr;
         previous_gain_ = std::min(1., previous_gain_ + step / fade_us);
-        double gain = volume * previous_gain_;
+        double gain = previous_gain_;
         if (!following && end - at < fade_us) gain *= (end - at) / fade_us;
         for (int ch = 0; ch < channels; ++ch) {
             const double s = sample(a, index, ch, channels);
@@ -243,6 +233,8 @@ int64_t PlaybackTimeline::render(int16_t* dest, int frames, int rate, int channe
             dest[i * channels + ch] = int16_t(std::lround((s + (next - s) * fraction) * gain));
         }
     }
+    // A fully rendered tail must not schedule another silent block.
+    retire();
     return int64_t(std::llround(media_anchor_));
 }
 

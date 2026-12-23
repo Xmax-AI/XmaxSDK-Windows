@@ -172,8 +172,19 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
     /// A queued notification is discarded when its listener is released. Generation errors use the existing events.
     /// </remarks>
     Task SetRemoteVideoBeautyErrorListenerAsync(Action<XmaxException>? listener);
-    /// <summary>Receives serialized result media on a background worker. The listener owns each packet.</summary>
+    /// <summary>Registers the immediate listener on a background worker. The listener owns each packet.</summary>
     Task SetRemoteMediaFrameListenerAsync(Action<RealtimeMediaFrame>? listener);
+
+    /// <summary>Registers one serialized background callback per delivery mode. Dispose or transfer each packet.</summary>
+    /// <remarks>
+    /// Null removes just this mode. An in-flight call can finish after removal. Slow handlers can lose frames.
+    /// Playback delivers preview frames and stereo PCM16 before local gain at their presentation time.
+    /// Consume directly, including while the preview is detached or local monitoring is muted.
+    /// </remarks>
+    Task SetRemoteMediaFrameListenerAsync(RealtimeMediaFrameDelivery delivery, Action<RealtimeMediaFrame>? listener);
+
+    /// <summary>Adjusts shared playback by up to ±5000 ms. Positive delays audio, negative delays video with audio present.</summary>
+    Task SetRemotePlaybackOffsetAsync(int milliseconds);
 
     /// <summary>Connects a local stream owned by this controller and returns the result stream.</summary>
     /// <param name="localStream">The current local media stream.</param>

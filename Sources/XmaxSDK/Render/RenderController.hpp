@@ -26,8 +26,7 @@ class RenderController {
 
     explicit RenderController(BeautyProcessorFactory factory = make_video_beauty_processor)
         : beauty_([this](std::shared_ptr<Frame> frame, uint64_t token) {
-              if (remote_.submit_owned(frame, token))
-                  output_.video(std::move(frame), token);
+              output_.video(std::move(frame), token);
           }, std::move(factory)) {}
 
     void beauty(std::optional<BeautyOptions> options) { beauty_.configure(options); }
@@ -36,7 +35,7 @@ class RenderController {
 
     /** Waits for a processed result frame after the remote video publication was confirmed. */
     void wait_displayable_result(uint64_t token, const Cancel& cancel) {
-        remote_.wait_ready(token, Clock::now() + std::chrono::seconds(10), cancel);
+        output_.wait_ready(token, Clock::now() + std::chrono::seconds(10), cancel);
     }
 
     /**
@@ -55,7 +54,6 @@ class RenderController {
         std::lock_guard<std::mutex> lock(result_binding_);
         result_token_ = token;
         result_bound_ = true;
-        remote_.activate(token);
         output_.bind(token);
         beauty_.bind(token, true);
     }
@@ -71,7 +69,6 @@ class RenderController {
         std::lock_guard<std::mutex> lock(result_binding_);
         result_bound_ = false;
         beauty_.bind(token, false);
-        remote_.deactivate(token);
         output_.unbind(token);
         ++result_revision_;
     }
@@ -83,7 +80,6 @@ class RenderController {
             return;
         result_bound_ = false;
         beauty_.bind(token, false);
-        remote_.deactivate(token);
         output_.unbind(token);
         ++result_revision_;
     }
@@ -133,16 +129,16 @@ class RenderController {
      * @return The previous callback, whose context must be released outside the lifecycle queue.
      */
     RemoteMediaListener media_listener(
-        RemoteMediaListener listener
+        RemoteMediaListener listener,
+        xmax_media_frame_delivery mode = XMAX_MEDIA_DELIVERY_IMMEDIATE
     ) {
-        return output_.listener(std::move(listener));
+        return output_.listener(std::move(listener), mode);
     }
 
-    RealtimeMediaPlayer& player() { return output_.player; }
+    RealtimeMediaPlayer& player() { return output_.player(); }
 
     /** Drain application delivery while the lifecycle executor still accepts callback reentry. */
     void shutdown_output() {
-        output_.player.close_outputs();
         beauty_.shutdown();
         output_.shutdown();
     }
@@ -160,11 +156,7 @@ class RenderController {
   private:
     std::shared_ptr<Frame> take_result(uint64_t revision) {
         if (!result_bound_ || (revision && revision - 1 != result_token_)) return {};
-        auto frame = remote_.acquire(revision);
-        if (output_.player.local_enabled()) {
-            auto due = output_.player.local_video();
-            frame = due ? due->video : nullptr;
-        }
+        auto frame = output_.player().take_video();
         if (frame)
             frame->presentation_mirrored = remote_mirrored_.load();
         return frame;
@@ -298,11 +290,6 @@ class RenderController {
      * The native window renderer for default trajectory effects.
      */
     DefaultTrajectoryEffectRenderer trajectory_renderer_;
-
-    /**
-     * The latest remote result-frame mailbox.
-     */
-    RemoteVideoFramePipeline remote_;
 
     /**
      * The latest local preview-frame mailbox.

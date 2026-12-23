@@ -351,16 +351,14 @@ class XmaxRealtimeManager {
     void remote_video_beauty_error_listener(BeautyErrorListener listener);
 
     /**
-     * Replaces the serialized remote audio/video listener, preserving playback and the current listener
-     * if native audio observation cannot be enabled.
-     *
-     * @param[in] listener The owned-packet callback, or an empty function to discard queued output and stop
-     * observation. An in-flight callback may finish after this method returns.
+     * Replaces one application listener without changing PCM subscription or monitoring.
+     * A callback already in progress may finish after replacement.
      */
-    std::shared_ptr<RealtimeMediaOutput> create_output(OutputOptions options);
     void media_listener(
-        RemoteMediaListener listener
+        RemoteMediaListener listener,
+        xmax_media_frame_delivery mode = XMAX_MEDIA_DELIVERY_IMMEDIATE
     );
+    void playback_offset(int milliseconds) { render_.player().offset(milliseconds); }
 
     /**
      * Consumes the oldest pending application event without blocking.
@@ -559,7 +557,6 @@ class XmaxRealtimeManager {
      * The controller retaining the latest local preview and remote result frames.
      */
     RenderController render_;
-    std::mutex local_playback_;
 
     /**
      * The lifecycle-queue-owned mirror configuration, retained after disconnection.
