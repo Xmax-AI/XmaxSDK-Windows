@@ -226,32 +226,6 @@ videoView.RemoteTrack = resultStream.VideoTrack;
 await realtime.CloseAsync();
 ```
 
-### Synchronized playback on Windows
-
-Camera failures are reported by both the initiating call and the realtime failure state, depending on when capture fails. Inspect `XmaxException.Code` for CameraInUse, CameraPermissionDenied, CameraDisconnected or CameraCaptureFailed. For ambiguous stream startup error 0xC00D3704, the Windows adapter checks the selected camera for an active stream from another process. Without confirmation it preserves CameraCaptureFailed and the original diagnostic. A running camera can recover from temporary preemption without replacing its track. Keep native diagnostics for troubleshooting.
-
-The realtime controller owns local audio playback. Attach the result video track to your view as usual. Call `await realtime.SetRemoteVolumeAsync(1f)` to enable local monitoring. It starts muted. The video view can be detached without stopping audio.
-
-The result view, local speaker and playback callback share one clock. Register before generation or replace a listener while connected.
-
-```csharp
-await realtime.SetRemotePlaybackOffsetAsync(0);
-await realtime.SetRemoteMediaFrameListenerAsync(RealtimeMediaFrameDelivery.Playback, packet =>
-{
-    using (packet)
-    {
-        if (packet is RealtimeVideoFrame video) PublishToCamera(video);
-        if (packet is RealtimeAudioFrame audio) WriteToCable(audio);
-    }
-});
-```
-
-- Consume playback packets as they arrive. Presentation time uses the local monotonic clock. The audio is interleaved stereo PCM16 before speaker gain, including when muted. Check the sample rate and discontinuity on each packet.
-- Positive offsets delay audio. Negative offsets delay video when audio is present. Supply the complete signed correction in milliseconds, clamped to ±5000.
-- The application owns virtual devices and any device-format conversion. Avoid a second presentation timer.
-- For recording or analysis use `SetRemoteMediaFrameListenerAsync(listener)`, equivalent to `Immediate`. The two modes have independent bounded serial queues. Return promptly. Dispose every packet or transfer ownership to a worker.
-- Pass `null` for a mode to remove just that callback. Full close clears both. An in-flight callback can finish after removal.
-
 <br>
 
 ## Dependencies
