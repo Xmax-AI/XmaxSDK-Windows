@@ -15,6 +15,8 @@
 #include <vector>
 #include <windows.h>
 #include <xmax/xmax.h>
+#include "Foundation/Media/Camera/WindowsCameraError.hpp"
+#include "Foundation/Media/Camera/WindowsCameraActivity.hpp"
 #include "Media/Audio/MicrophoneCaptureController.hpp"
 #include "Media/Audio/WindowsMicrophoneEffects.hpp"
 #include "Foundation/Logging/XmaxLogger.hpp"
@@ -26,6 +28,31 @@
         if (!(value))                                                                                        \
             throw std::runtime_error(#value);                                                                \
     } while (0)
+
+static void verify_camera_errors() {
+    using xmax::detail::camera_device_error;
+    CHECK(camera_device_error(HRESULT_FROM_WIN32(ERROR_BUSY)) == XMAX_CAMERA_IN_USE);
+    CHECK(camera_device_error(HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION)) == XMAX_CAMERA_IN_USE);
+    CHECK(camera_device_error(HRESULT_FROM_WIN32(ERROR_DEVICE_IN_USE)) == XMAX_CAMERA_IN_USE);
+    CHECK(camera_device_error(MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED) == XMAX_CAMERA_IN_USE);
+    CHECK(camera_device_error(E_ACCESSDENIED) == XMAX_CAMERA_PERMISSION_DENIED);
+    CHECK(camera_device_error(HRESULT_FROM_WIN32(ERROR_ACCESS_DISABLED_BY_POLICY)) == XMAX_CAMERA_PERMISSION_DENIED);
+    CHECK(camera_device_error(MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED) == XMAX_CAMERA_DISCONNECTED);
+    CHECK(camera_device_error(HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED)) == XMAX_CAMERA_DISCONNECTED);
+    CHECK(camera_device_error(HRESULT_FROM_WIN32(ERROR_NO_SUCH_DEVICE)) == XMAX_CAMERA_DISCONNECTED);
+    CHECK(camera_device_error(MF_E_HW_MFT_FAILED_START_STREAMING) == XMAX_CAMERA_CAPTURE_FAILED);
+    CHECK(camera_device_error(E_FAIL) == XMAX_CAMERA_CAPTURE_FAILED);
+    using xmax::detail::other_camera_stream;
+    const ULONG another = GetCurrentProcessId() == 100 ? 200 : 100;
+    CHECK(!other_camera_stream(0, TRUE));
+    CHECK(!other_camera_stream(GetCurrentProcessId(), TRUE));
+    CHECK(!other_camera_stream(another, FALSE));
+    CHECK(other_camera_stream(another, TRUE));
+    CHECK(camera_device_error(MF_E_HW_MFT_FAILED_START_STREAMING, true) == XMAX_CAMERA_IN_USE);
+    CHECK(camera_device_error(E_FAIL, true) == XMAX_CAMERA_CAPTURE_FAILED);
+    CHECK(camera_device_error(E_ACCESSDENIED, true) == XMAX_CAMERA_PERMISSION_DENIED);
+    CHECK(camera_device_error(MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED, true) == XMAX_CAMERA_DISCONNECTED);
+}
 
 // Exercise stream negotiation without a sound device or a Windows 11 runtime.
 static void verify_microphone_effects() {
@@ -166,6 +193,11 @@ int main(int argc, char** argv) {
     xmax_frame frame = nullptr;
     HWND window = nullptr;
     try {
+        verify_camera_errors();
+        if (argc == 2 && std::string(argv[1]) == "--camera-errors") {
+            std::cout << "Windows camera HRESULT mapping passed\n";
+            return 0;
+        }
         verify_microphone_effects();
         if (argc == 2 && std::string(argv[1]) == "--microphone")
             return verify_microphone_capture();

@@ -82,11 +82,11 @@ void XmaxRealtimeManager::create_local_camera_stream(
             auto selected_mirror = mirror;
             if (settings) {
                 const auto devices = media_.devices();
-                require(!devices.empty(), XMAX_MEDIA_ERROR, "No camera is available");
+                require(!devices.empty(), XMAX_CAMERA_CAPTURE_FAILED, "No camera is available");
                 auto selected = devices.end();
                 if (!device.empty()) {
                     selected = std::find_if(devices.begin(), devices.end(), [&](const auto& item) { return item.id == device; });
-                    require(selected != devices.end(), XMAX_MEDIA_ERROR, "The requested camera is unavailable");
+                    require(selected != devices.end(), XMAX_CAMERA_CAPTURE_FAILED, "The requested camera is unavailable");
                 } else if (settings->position != XMAX_CAMERA_POSITION_UNSPECIFIED) {
                     selected = std::find_if(devices.begin(), devices.end(), [&](const auto& item) { return item.position == settings->position; });
                 }
@@ -210,7 +210,7 @@ void XmaxRealtimeManager::switch_camera(
                 !device.empty() && std::any_of(devices.begin(), devices.end(), [&device](const auto& camera) {
                     return camera.id == device;
                 }),
-                XMAX_MEDIA_ERROR,
+                device.empty() ? XMAX_MEDIA_ERROR : XMAX_CAMERA_CAPTURE_FAILED,
                 "The requested camera is unavailable"
             );
             const auto old_mirror = mirror_;

@@ -98,12 +98,12 @@ class CameraController {
         std::function<void(Error)> failure;
         std::atomic<bool> cancelled{false};
         bool retrying = false;
-        bool interrupted = false;
+        std::optional<Error> interruption;
         bool check_orientation = false;
         bool orientation_retrying = false;
     };
 
-    void interrupted(const std::shared_ptr<Recovery>& binding);
+    void interrupted(const std::shared_ptr<Recovery>& binding, Error cause);
     void recover_capture(const std::shared_ptr<Recovery>& binding);
     void retry_capture_orientation(const std::shared_ptr<Recovery>& binding);
 

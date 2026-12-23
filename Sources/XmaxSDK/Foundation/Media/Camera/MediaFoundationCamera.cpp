@@ -20,7 +20,8 @@
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
-#include <mferror.h>
+#include "Foundation/Media/Camera/WindowsCameraError.hpp"
+#include "Foundation/Media/Camera/WindowsCameraActivity.hpp"
 #include <mfreadwrite.h>
 // clang-format on
 #include <mutex>
@@ -61,11 +62,15 @@ bool request_capture_rate(IMFMediaType* type, UINT32 fps) {
  *
  * @param[in] result The HRESULT to check; failures preserve its value in a media error.
  * @param[in] operation The diagnostic name of the native camera operation.
+ * @param[in] code The category for failures other than access denial.
  */
 void checked(
     HRESULT result,
-    const char* operation
+    const char* operation,
+    xmax_result code = XMAX_CAMERA_CAPTURE_FAILED
 ) {
+    if (SUCCEEDED(result))
+        return;
     if (result == E_ACCESSDENIED)
         XmaxLogger::write(
             LogCategory::Permission,
@@ -78,11 +83,26 @@ void checked(
                 );
             }
         );
-    require(
-        SUCCEEDED(result),
-        result == E_ACCESSDENIED ? XMAX_CAMERA_PERMISSION_DENIED : XMAX_MEDIA_ERROR,
+    throw Error(
+        result == E_ACCESSDENIED ? XMAX_CAMERA_PERMISSION_DENIED : code,
         std::string(operation) + " failed (HRESULT " + std::to_string(uint32_t(result)) + ")"
     );
+}
+
+void check_device(HRESULT result, const char* operation, const std::wstring* device = nullptr) {
+    if (SUCCEEDED(result))
+        return;
+    const bool in_use = result == MF_E_HW_MFT_FAILED_START_STREAMING && device && CameraActivity::in_use(*device);
+    checked(result, operation, camera_device_error(result, in_use));
+}
+
+// Negotiation may try another pixel format or mode on ordinary incompatibility.
+void check_device_conflict(HRESULT result, const char* operation) {
+    if (FAILED(result)) {
+        const auto code = camera_device_error(result);
+        if (code != XMAX_CAMERA_CAPTURE_FAILED)
+            checked(result, operation, code);
+    }
 }
 
 /**
@@ -234,7 +254,7 @@ struct Platform {
                 CoUninitialize();
             checked(
                 startup,
-                "MFStartup"
+                "MFStartup", XMAX_MEDIA_ERROR
             );
         }
 
@@ -298,7 +318,8 @@ std::string utf8(
  */
 std::string attribute(
     IMFAttributes* value,
-    REFGUID key
+    REFGUID key,
+    std::wstring* original = nullptr
 ) {
     wchar_t* text = nullptr;
     UINT32 count = 0;
@@ -308,7 +329,7 @@ std::string attribute(
             &text,
             &count
         ),
-        "Read camera identity"
+        "Read camera identity", XMAX_MEDIA_ERROR
     );
 
     std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owned(
@@ -316,10 +337,9 @@ std::string attribute(
         CoTaskMemFree
     );
 
-    return utf8(
-        text,
-        count
-    );
+    if (original)
+        original->assign(text, count);
+    return utf8(text, count);
 }
 
 /**
@@ -347,7 +367,7 @@ struct Devices {
                 attributes.put(),
                 1
             ),
-            "Camera enumeration attributes"
+            "Camera enumeration attributes", XMAX_MEDIA_ERROR
         );
         checked(
             attributes
@@ -355,7 +375,7 @@ struct Devices {
                 MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
                 MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID
             ),
-            "Camera source type"
+            "Camera source type", XMAX_MEDIA_ERROR
         );
         checked(
             MFEnumDeviceSources(
@@ -363,7 +383,7 @@ struct Devices {
                 &values,
                 &count
             ),
-            "Enumerate camera devices"
+            "Enumerate camera devices", XMAX_MEDIA_ERROR
         );
     }
 
@@ -396,6 +416,7 @@ struct CaptureState {
      * The current capture session's frame and failure callbacks.
      */
     CaptureCallbacks callbacks;
+    std::wstring symbolic_link;
 
     /**
      * Whether capture has stopped or failed, preventing further sample requests and delivery.
@@ -425,7 +446,7 @@ struct CaptureState {
      */
     void type() {
         Com<IMFMediaType> output;
-        checked(
+        check_device(
             reader->GetCurrentMediaType(
                 MF_SOURCE_READER_FIRST_VIDEO_STREAM,
                 output.put()
@@ -444,7 +465,7 @@ struct CaptureState {
         // Native capture can exceed the model-sized frames produced after crop and scaling.
         require(
             width >= 2 && height >= 2 && width <= 8192 && height <= 8192,
-            XMAX_MEDIA_ERROR,
+            XMAX_CAMERA_CAPTURE_FAILED,
             "Camera output dimensions exceed the capture limits"
         );
 
@@ -453,7 +474,7 @@ struct CaptureState {
         nv12 = subtype == MFVideoFormat_NV12;
         require(
             subtype == MFVideoFormat_RGB32 || (nv12 && width % 2 == 0 && height % 2 == 0),
-            XMAX_MEDIA_ERROR,
+            XMAX_CAMERA_CAPTURE_FAILED,
             "Camera returned an unsupported pixel layout"
         );
         rotation = MFGetAttributeUINT32(output.get(), MF_MT_VIDEO_ROTATION, native_rotation);
@@ -509,7 +530,7 @@ struct CaptureState {
             surface->Unlock2D();
         else
             buffer->Unlock();
-        require(valid, XMAX_MEDIA_ERROR, "NV12 camera buffer is shorter than its layout");
+        require(valid, XMAX_CAMERA_CAPTURE_FAILED, "NV12 camera buffer is shorter than its layout");
     }
 
     /**
@@ -565,7 +586,7 @@ struct CaptureState {
             if (size_t(pitch < 0 ? -int64_t(pitch) : pitch) < frame.strides[0]) {
                 plane->Unlock2D();
                 throw Error(
-                    XMAX_MEDIA_ERROR,
+                    XMAX_CAMERA_CAPTURE_FAILED,
                     "Camera row stride is shorter than its width"
                 );
             }
@@ -594,7 +615,7 @@ struct CaptureState {
             if (row < frame.strides[0] || uint64_t(row) * (height - 1) + frame.strides[0] > size) {
                 buffer->Unlock();
                 throw Error(
-                    XMAX_MEDIA_ERROR,
+                    XMAX_CAMERA_CAPTURE_FAILED,
                     "Camera buffer is shorter than its layout"
                 );
             }
@@ -619,22 +640,18 @@ struct CaptureState {
 
     }
 
-    void disconnected() {
+    void fail(const Error& error) noexcept {
         if (stopping)
             return;
         stopping = true;
-        if (callbacks.failure)
-            callbacks.failure(Error(XMAX_MEDIA_ERROR, "The active camera was disconnected"));
-    }
-
-    void interrupt() {
-        if (stopping)
-            return;
-        stopping = true;
-        if (callbacks.interrupted)
-            callbacks.interrupted();
-        else if (callbacks.failure)
-            callbacks.failure(Error(XMAX_MEDIA_ERROR, "Camera capture was interrupted"));
+        try {
+            if (error.code == XMAX_CAMERA_IN_USE && callbacks.interrupted)
+                callbacks.interrupted(error);
+            else if (callbacks.failure)
+                callbacks.failure(error);
+        } catch (...) {
+            // No application exception may leave a Media Foundation callback.
+        }
     }
 };
 
@@ -750,17 +767,31 @@ class ReaderCallback final : public IMFSourceReaderCallback {
             return S_OK;
 
         try {
-            if (status == MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED) {
-                state->interrupt();
+            // The activity monitor reports asynchronously. Never wait for it on a
+            // reader callback or while holding the capture lock. A replaced reader
+            // cannot deliver its result to the next capture.
+            const auto check_read = [&](HRESULT result, const char* operation) {
+                if (result == MF_E_HW_MFT_FAILED_START_STREAMING && state->callbacks.defer_startup &&
+                    state->callbacks.defer_startup([weak = state_, result, operation] {
+                        if (auto current = weak.lock()) {
+                            try {
+                                check_device(result, operation, &current->symbolic_link);
+                            } catch (const Error& error) {
+                                std::lock_guard<std::mutex> guard(current->mutex);
+                                current->fail(error);
+                            }
+                        }
+                    }))
+                    return false;
+                check_device(result, operation);
+                return true;
+            };
+            if (!check_read(status, "Camera capture"))
                 return S_OK;
-            }
-            checked(
-                status,
-                "Camera capture"
-            );
+            require(!(flags & MF_SOURCE_READERF_ERROR), XMAX_CAMERA_CAPTURE_FAILED, "Camera reader failed");
             require(
                 !(flags & MF_SOURCE_READERF_ENDOFSTREAM),
-                XMAX_MEDIA_ERROR,
+                XMAX_CAMERA_CAPTURE_FAILED,
                 "Camera stream ended"
             );
 
@@ -783,18 +814,11 @@ class ReaderCallback final : public IMFSourceReaderCallback {
             if (sample)
                 state->callbacks.frame(std::move(frame));
 
-            checked(next, "Request camera sample");
+            check_read(next, "Request camera sample");
+        } catch (const Error& error) {
+            state->fail(error);
         } catch (const std::exception& error) {
-            state->stopping = true;
-            if (state->callbacks.failure) {
-                try {
-                    state->callbacks.failure(Error(
-                        XMAX_MEDIA_ERROR,
-                        error.what()
-                    ));
-                } catch (...) {
-                }
-            }
+            state->fail(Error(XMAX_CAMERA_CAPTURE_FAILED, error.what()));
         }
 
         return S_OK;
@@ -820,9 +844,9 @@ class ReaderCallback final : public IMFSourceReaderCallback {
             try {
                 std::lock_guard<std::mutex> lock(state->mutex);
                 if (type == MEVideoCaptureDeviceRemoved)
-                    state->disconnected();
+                    state->fail(Error(XMAX_CAMERA_DISCONNECTED, "The active camera was disconnected"));
                 else
-                    state->interrupt();
+                    state->fail(Error(XMAX_CAMERA_IN_USE, "The camera was preempted by another application"));
             } catch (...) {}
         }
         return S_OK;
@@ -925,19 +949,18 @@ class MfCamera final : public CameraCapture {
         Devices found;
         IMFActivate* selected = nullptr;
 
-        for (UINT32 i = 0; i < found.count; ++i)
-            if ((id.empty() && i == 0) ||
-                attribute(
-                    found.values[i],
-                    MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK
-                ) == id) {
+        std::wstring device;
+        for (UINT32 i = 0; i < found.count; ++i) {
+            const auto link = attribute(found.values[i], MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &device);
+            if (id.empty() || link == id) {
                 selected = found.values[i];
                 break;
             }
+        }
 
         require(
             selected != nullptr,
-            XMAX_MEDIA_ERROR,
+            XMAX_CAMERA_CAPTURE_FAILED,
             "Requested camera is unavailable"
         );
 
@@ -957,14 +980,15 @@ class MfCamera final : public CameraCapture {
                        "\n└─ " + name;
             }
         );
-        checked(
+        check_device(
             selected->ActivateObject(
                 IID_IMFMediaSource,
                 reinterpret_cast<void**>(source_.put())
             ),
-            "Open camera; check Windows camera permissions"
+            "Open camera; check Windows camera permissions", &device
         );
         state_ = std::make_shared<CaptureState>();
+        state_->symbolic_link = std::move(device);
         state_->callbacks = std::move(callbacks);
 
         Com<IMFAttributes> attributes;
@@ -993,24 +1017,24 @@ class MfCamera final : public CameraCapture {
             ),
             "Camera RGB conversion"
         );
-        checked(
+        check_device(
             MFCreateSourceReaderFromMediaSource(
                 source_.get(),
                 attributes.get(),
                 state_->reader.put()
             ),
-            "Create camera reader"
+            "Create camera reader", &state_->symbolic_link
         );
         state_->reader->SetStreamSelection(
             MF_SOURCE_READER_ALL_STREAMS,
             FALSE
         );
-        checked(
+        check_device(
             state_->reader->SetStreamSelection(
                 MF_SOURCE_READER_FIRST_VIDEO_STREAM,
                 TRUE
             ),
-            "Select camera video"
+            "Select camera video", &state_->symbolic_link
         );
 
         struct CaptureMode {
@@ -1020,8 +1044,11 @@ class MfCamera final : public CameraCapture {
         std::vector<CaptureMode> modes;
         for (DWORD i = 0;; ++i) {
             Com<IMFMediaType> type;
-            if (FAILED(state_->reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, i, type.put())))
+            const auto result = state_->reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, i, type.put());
+            if (FAILED(result)) {
+                check_device_conflict(result, "Enumerate camera formats");
                 break;
+            }
 
             UINT32 width = 0, height = 0;
             if (FAILED(MFGetAttributeSize(type.get(), MF_MT_FRAME_SIZE, &width, &height)) ||
@@ -1046,14 +1073,13 @@ class MfCamera final : public CameraCapture {
             const auto result = state_->reader->SetCurrentMediaType(
                 MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, mode.type.get()
             );
-            if (result == E_ACCESSDENIED)
-                checked(result, "Select camera capture format");
+            check_device_conflict(result, "Select camera capture format");
             if (FAILED(result))
                 continue;
 
             Com<IMFMediaType> active;
-            checked(state_->reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, active.put()),
-                    "Read selected camera capture format");
+            check_device(state_->reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, active.put()),
+                    "Read selected camera capture format", &state_->symbolic_link);
             const auto active_rate = media_type_rate(active.get(), MF_MT_FRAME_RATE);
             if (active_rate <= 0)
                 continue;
@@ -1062,7 +1088,7 @@ class MfCamera final : public CameraCapture {
             configured = true;
             break;
         }
-        require(configured, XMAX_MEDIA_ERROR, "The camera does not support a compatible capture format");
+        require(configured, XMAX_CAMERA_CAPTURE_FAILED, "The camera does not support a compatible capture format");
 
         Com<IMFMediaType> output;
         checked(MFCreateMediaType(output.put()), "Create camera output format");
@@ -1071,15 +1097,18 @@ class MfCamera final : public CameraCapture {
             checked(output->SetGUID(MF_MT_SUBTYPE, subtype), "Set camera pixel format");
             return state_->reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, output.get());
         };
-        if (FAILED(negotiate(MFVideoFormat_NV12)))
-            checked(negotiate(MFVideoFormat_RGB32), "Negotiate camera output");
+        const auto nv12 = negotiate(MFVideoFormat_NV12);
+        if (FAILED(nv12)) {
+            check_device_conflict(nv12, "Negotiate camera output");
+            check_device(negotiate(MFVideoFormat_RGB32), "Negotiate camera output", &state_->symbolic_link);
+        }
         state_->type();
         require(
             !cancel(),
             XMAX_CANCELLED,
             "Camera startup cancelled"
         );
-        checked(
+        check_device(
             state_->reader
                 ->ReadSample(
                 MF_SOURCE_READER_FIRST_VIDEO_STREAM,
@@ -1089,7 +1118,7 @@ class MfCamera final : public CameraCapture {
                 nullptr,
                 nullptr
             ),
-            "Start camera capture"
+            "Start camera capture", &state_->symbolic_link
         );
     }
 

@@ -228,6 +228,8 @@ await realtime.CloseAsync();
 
 ### Synchronized playback on Windows
 
+Camera failures are reported by both the initiating call and the realtime failure state, depending on when capture fails. Inspect `XmaxException.Code` for CameraInUse, CameraPermissionDenied, CameraDisconnected or CameraCaptureFailed. For ambiguous stream startup error 0xC00D3704, the Windows adapter checks the selected camera for an active stream from another process. Without confirmation it preserves CameraCaptureFailed and the original diagnostic. A running camera can recover from temporary preemption without replacing its track. Keep native diagnostics for troubleshooting.
+
 The realtime controller owns local audio playback. Attach the result video track to your view as usual. Call `await realtime.SetRemoteVolumeAsync(1f)` to enable local monitoring. It starts muted. The video view can be detached without stopping audio.
 
 The result view, local speaker and playback callback share one clock. Register before generation or replace a listener while connected.

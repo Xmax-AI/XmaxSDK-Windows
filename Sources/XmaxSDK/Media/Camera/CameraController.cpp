@@ -351,10 +351,23 @@ void CameraController::start(
         );
     };
 
+    callbacks.defer_startup = [this, weak = std::weak_ptr<Recovery>(binding)](std::function<void()> work) {
+        const auto current = weak.lock();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!current || current->cancelled || recovery_ != current || current->retrying || ready_ || failure_)
+                return false;
+        }
+        queue_capture(std::packaged_task<void()>([current, work = std::move(work)] {
+            if (!current->cancelled)
+                work();
+        }), false);
+        return true;
+    };
     binding->callbacks = std::move(callbacks);
-    binding->callbacks.interrupted = [this, weak = std::weak_ptr<Recovery>(binding)] {
+    binding->callbacks.interrupted = [this, weak = std::weak_ptr<Recovery>(binding)](Error cause) {
         if (auto current = weak.lock())
-            interrupted(current);
+            interrupted(current, std::move(cause));
     };
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -451,23 +464,24 @@ void CameraController::retry_capture_orientation(const std::shared_ptr<Recovery>
     }
 }
 
-void CameraController::interrupted(const std::shared_ptr<Recovery>& binding) {
+void CameraController::interrupted(const std::shared_ptr<Recovery>& binding, Error cause) {
     bool startup = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (binding->cancelled || recovery_ != binding || failure_)
             return;
-        binding->interrupted = true;
         if (binding->retrying) {
+            binding->interruption = std::move(cause);
             changed_.notify_all();
             return;
         }
-        startup = !running_;
+        // A preview may already be bound while the first camera sample is pending.
+        startup = !running_ || !ready_;
         if (!startup)
             binding->retrying = true;
     }
     if (startup) {
-        binding->callbacks.failure(Error(XMAX_MEDIA_ERROR, "Camera capture was interrupted during startup"));
+        binding->callbacks.failure(std::move(cause));
         return;
     }
     queue_capture(std::packaged_task<void()>([this, binding] { recover_capture(binding); }), false);
@@ -476,6 +490,7 @@ void CameraController::interrupted(const std::shared_ptr<Recovery>& binding) {
 void CameraController::recover_capture(const std::shared_ptr<Recovery>& binding) {
     const Cancel cancelled = [binding] { return binding->cancelled.load(); };
     const auto deadline = Clock::now() + std::chrono::seconds(10);
+    std::optional<Error> last_failure;
     while (!cancelled() && Clock::now() < deadline) {
         if (capture_) {
             capture_->stop();
@@ -486,27 +501,33 @@ void CameraController::recover_capture(const std::shared_ptr<Recovery>& binding)
             if (changed_.wait_for(lock, std::chrono::milliseconds(250), [&] { return cancelled() || failure_.has_value(); }))
                 return;
             ready_ = false;
-            binding->interrupted = false;
+            binding->interruption.reset();
         }
+        last_failure.reset();
         try {
             capture_ = factory_();
             capture_->start(binding->device, binding->format, binding->callbacks, cancelled);
+        } catch (const Error& error) {
+            last_failure = error;
+            continue;
         } catch (const std::exception&) {
             continue;
         }
         std::unique_lock<std::mutex> lock(mutex_);
         changed_.wait_until(lock, std::min(deadline, Clock::now() + std::chrono::seconds(1)), [&] {
-            return ready_ || cancelled() || binding->interrupted || failure_.has_value();
+            return ready_ || cancelled() || binding->interruption || failure_.has_value();
         });
         if (cancelled() || failure_)
             return;
-        if (ready_ && !binding->interrupted) {
+        last_failure = binding->interruption;
+        if (ready_ && !last_failure) {
             binding->retrying = false;
             return;
         }
     }
     if (!cancelled())
-        binding->callbacks.failure(Error(XMAX_MEDIA_ERROR, "Camera capture did not resume after interruption"));
+        binding->callbacks.failure(last_failure.value_or(
+            Error(XMAX_CAMERA_CAPTURE_FAILED, "Camera capture did not resume after interruption")));
 }
 
 /**

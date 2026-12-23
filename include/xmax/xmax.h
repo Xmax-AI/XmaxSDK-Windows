@@ -190,7 +190,16 @@ enum {
     /**
      * File download failed.
      */
-    XMAX_DOWNLOAD_ERROR = -19
+    XMAX_DOWNLOAD_ERROR = -19,
+
+    /** Camera access conflicted with another user of the device. */
+    XMAX_CAMERA_IN_USE = -20,
+
+    /** The active camera was removed or invalidated. */
+    XMAX_CAMERA_DISCONNECTED = -21,
+
+    /** Capture failed without evidence of contention, removal or denied access. */
+    XMAX_CAMERA_CAPTURE_FAILED = -22
 };
 
 /**

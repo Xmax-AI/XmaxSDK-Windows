@@ -39,6 +39,9 @@ enum class CaptureAttempt {
      */
     FrameThenFailure,
 
+    // A camera can be preempted before its first frame or after preview starts.
+    Preempted,
+
     /**
      * Delivers an invalid frame during startup.
      */
@@ -183,6 +186,9 @@ class ScriptedCamera final : public CameraCapture {
             callbacks.frame(camera_frame());
             callbacks.failure(failure);
             break;
+        case CaptureAttempt::Preempted:
+            callbacks.interrupted(Error(XMAX_CAMERA_IN_USE, "Camera capture failed (HRESULT 3222093475)"));
+            break;
         case CaptureAttempt::InvalidFrame:
             callbacks.frame(Frame{});
             break;
@@ -261,9 +267,10 @@ static void restores_previous_format(
     CHECK(manager->acquire_local_frame()->timestamp_us == 2);
 
     // A restored camera must still report runtime device failures through normal cleanup.
-    callbacks.failure(Error(XMAX_MEDIA_ERROR, "Camera disconnected after recovery"));
+    callbacks.failure(Error(XMAX_CAMERA_DISCONNECTED, "Camera disconnected after recovery"));
     CHECK(manager->camera_format().width == 0);
     CHECK(manager->state_info().event.state == XMAX_IDLE);
+    CHECK(manager->state_info().error.code == XMAX_CAMERA_DISCONNECTED);
     CHECK(!manager->acquire_local_frame());
 }
 
@@ -382,6 +389,63 @@ static void close_releases_camera_during_remote_cleanup() {
     CHECK(manager.state_info().event.state == XMAX_IDLE);
 }
 
+static void preemption_before_first_frame_preserves_error() {
+    auto script = std::make_shared<CaptureScript>();
+    script->attempts = {CaptureAttempt::Preempted, CaptureAttempt::Wait};
+    auto manager = camera_manager(script);
+    expect_error(XMAX_CAMERA_IN_USE, [&] {
+        manager->create_local_camera_stream("scripted", {1920, 1080, 30}, false, false, {}, true);
+    });
+    CHECK(script->starts == 1);
+    manager->create_local_camera_stream("scripted", {1920, 1080, 30}, false, false, {}, true);
+    CaptureCallbacks callbacks;
+    {
+        std::lock_guard<std::mutex> lock(script->mutex);
+        callbacks = script->callbacks;
+    }
+    callbacks.interrupted(Error(XMAX_CAMERA_IN_USE, "Camera capture failed (HRESULT 3222093475)"));
+    const auto deadline = Clock::now() + std::chrono::seconds(2);
+    while (manager->state_snapshot().state != XMAX_IDLE && Clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const auto state = manager->state_info();
+    CHECK(state.event.state == XMAX_IDLE && state.reason == XMAX_REASON_FAILURE);
+    CHECK(state.error.code == XMAX_CAMERA_IN_USE && script->starts == 2);
+    CHECK(std::string(state.error.message) == "Camera capture failed (HRESULT 3222093475)");
+}
+
+static void deferred_startup_failure_runs_on_camera_worker() {
+    for (auto code : {XMAX_CAMERA_IN_USE, XMAX_CAMERA_CAPTURE_FAILED}) {
+        auto script = std::make_shared<CaptureScript>();
+        script->attempts = {CaptureAttempt::Wait};
+        auto manager = camera_manager(script);
+        manager->create_local_camera_stream("scripted", {1920, 1080, 30}, false, false, {}, true);
+        CaptureCallbacks callbacks;
+        std::thread::id capture_thread;
+        {
+            std::lock_guard<std::mutex> lock(script->mutex);
+            callbacks = script->callbacks;
+            capture_thread = script->start_thread;
+        }
+        const std::string message = "Camera capture failed (HRESULT 3222091524)";
+        auto thread = std::make_shared<std::promise<std::thread::id>>();
+        auto result = thread->get_future();
+        CHECK(callbacks.defer_startup([thread, callbacks, code, message] {
+            thread->set_value(std::this_thread::get_id());
+            const auto& report = code == XMAX_CAMERA_IN_USE ? callbacks.interrupted : callbacks.failure;
+            report(Error(code, message));
+        }));
+        CHECK(result.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+        CHECK(result.get() == capture_thread);
+        const auto deadline = Clock::now() + std::chrono::seconds(2);
+        while (manager->state_snapshot().state != XMAX_IDLE && Clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const auto state = manager->state_info();
+        CHECK(state.event.state == XMAX_IDLE && state.reason == XMAX_REASON_FAILURE);
+        CHECK(state.error.code == code && state.error.message == message);
+        CHECK(!callbacks.defer_startup([] {}));
+    }
+}
+
 static void resumes_preempted_camera_without_replacing_track() {
     auto script = std::make_shared<CaptureScript>();
     script->attempts = {CaptureAttempt::Ready, CaptureAttempt::Throw, CaptureAttempt::Ready};
@@ -395,7 +459,7 @@ static void resumes_preempted_camera_without_replacing_track() {
         std::lock_guard<std::mutex> lock(script->mutex);
         callbacks = script->callbacks;
     }
-    callbacks.interrupted();
+    callbacks.interrupted(Error(XMAX_CAMERA_IN_USE, "Camera was preempted"));
 
     const auto deadline = Clock::now() + std::chrono::seconds(3);
     std::shared_ptr<Frame> recovered;
@@ -430,6 +494,7 @@ static void camera_preview_binds_before_first_frame() {
     frame.planes[0].assign(frame.width * frame.height, 82);
     frame.planes[1].assign(frame.width * frame.height / 2, 128);
     callbacks.frame(std::move(frame));
+    CHECK(!callbacks.defer_startup([] {}));
     // Attachment is idempotent and serializes behind queued readiness work.
     manager->complete_camera_preview(track);
     CHECK(manager->state_snapshot().state == XMAX_READY);
@@ -469,6 +534,8 @@ int main() {
         initial_failure_closes_preview();
         cancelled_update_does_not_restore();
         close_releases_camera_during_remote_cleanup();
+        preemption_before_first_frame_preserves_error();
+        deferred_startup_failure_runs_on_camera_worker();
         resumes_preempted_camera_without_replacing_track();
         camera_preview_binds_before_first_frame();
         missing_first_frame_reports_timeout_after_creation();

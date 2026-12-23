@@ -29,6 +29,9 @@ struct CaptureCallbacks {
     std::function<void(Error)> failure;
 
     // A temporary interruption that may be recovered without replacing the track.
-    std::function<void()> interrupted{};
+    std::function<void(Error)> interrupted{};
+
+    // Defer a startup diagnostic to the camera worker without blocking a native callback.
+    std::function<bool(std::function<void()>)> defer_startup{};
 };
 } // namespace xmax::detail

@@ -50,5 +50,11 @@ public enum XmaxErrorCode
     /// <summary>The upload failed.</summary>
     UploadError = -18,
     /// <summary>The download failed.</summary>
-    DownloadError = -19
+    DownloadError = -19,
+    /// <summary>The camera is busy or another application took control of it.</summary>
+    CameraInUse = -20,
+    /// <summary>The active camera was removed or invalidated.</summary>
+    CameraDisconnected = -21,
+    /// <summary>The camera could not start or deliver frames for another reason.</summary>
+    CameraCaptureFailed = -22
 }
