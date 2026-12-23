@@ -303,10 +303,10 @@ internal static unsafe partial class NativeMethods
     internal static partial int xmax_realtime_set_remote_media_frame_listener(nint @realtime, xmax_remote_media_listener* @listener);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial int xmax_realtime_set_remote_media_frame_listener_for_delivery(nint realtime, int delivery, xmax_remote_media_listener* listener);
+    internal static partial int xmax_realtime_set_remote_media_frame_listener_for_delivery(nint @realtime, int @delivery, xmax_remote_media_listener* @listener);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial int xmax_realtime_set_remote_playback_offset(nint realtime, int milliseconds);
+    internal static partial int xmax_realtime_set_remote_playback_offset(nint @realtime, int @milliseconds);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int xmax_realtime_set_heartbeat_listener(nint @realtime, xmax_heartbeat_listener* @listener);
