@@ -113,6 +113,49 @@ static xmax_generation_context context(const char* prompt) {
     return {sizeof(xmax_generation_context), prompt, nullptr, 0};
 }
 
+/**
+ * Checks both public start paths against the actual room messages for each service environment.
+ */
+static void generation_safety_check() {
+    for (auto environment : {XMAX_ENVIRONMENT_CHINA, XMAX_ENVIRONMENT_GLOBAL}) {
+        for (auto safety : {std::optional<bool>{}, std::optional<bool>{false}, std::optional<bool>{true}}) {
+            Config config;
+            config.key = "test";
+            config.environment = environment;
+            auto service = std::make_shared<ApiService>(config, std::make_shared<FakeHttp>());
+            auto rtc = std::make_shared<FakeRtc>();
+            auto* native = new xmax_realtime_impl(
+                std::make_unique<XmaxRealtimeManager>(service, [rtc] { return rtc; })
+            );
+            xmax::realtime controller(native);
+            controller.prepare({640, 480, 30});
+            const auto local = controller.local_stream();
+            const xmax::realtime_context initial{"initial", std::nullopt};
+            const bool expected = safety.value_or(environment == XMAX_ENVIRONMENT_CHINA);
+            uint64_t revision = 0;
+            CHECK(xmax_realtime_start_generation(
+                native, 0, nullptr, 0, 2, &revision, 0, nullptr, nullptr
+            ) == XMAX_INVALID_ARGUMENT);
+            if (safety) {
+                controller.start_generation(local, initial, !expected, safety);
+            } else {
+                controller.connect(local);
+                controller.start_generation(initial);
+            }
+            controller.start_generation(std::nullopt, true, !expected);
+            std::lock_guard lock(rtc->mutex);
+            const auto start = json::parse(rtc->messages.front());
+            const auto update = json::parse(rtc->messages.back());
+            CHECK(start["event"] == "start" && start["params"]["health_check"] == expected);
+            CHECK(start["params"]["face_replace"] == (safety.has_value() && !expected));
+            CHECK(!start["params"].contains("safetyCheck"));
+            CHECK(update["event"] == "change_condition" && update["uid"] == start["uid"]);
+            CHECK(update["params"]["prompt"] == "initial" && update["params"]["face_replace"] == true);
+            CHECK(!update["params"].contains("health_check") && !update["params"].contains("safetyCheck"));
+        }
+    }
+}
+
 static void generation_replacement() {
     auto rtc = std::make_shared<WaitingRtc>();
     auto http = std::make_shared<FakeHttp>();
@@ -1183,12 +1226,12 @@ static void quality_format_and_effect_contracts() {
     stream.allocate();
     stream.join({"a", "r", "u", "t", "b"}, {1920, 1080, 30}, false, {}, [] { return false; });
     CHECK(rtc->encoding.minimum_bitrate == 500); // The existing Windows default remains intentional.
-    stream.start("camera", "", false, [] { return false; });
+    stream.start("camera", "", false, true, [] { return false; });
     CHECK(!json::parse(rtc->messages.back())["params"].contains("padding"));
     stream.stop();
     stream.allocate();
     stream.join({"a", "r", "u", "t", "b"}, {640, 480, 30}, false, {}, [] { return false; }, {1920, 1024, 30});
-    stream.start("external", "", false, [] { return false; });
+    stream.start("external", "", false, true, [] { return false; });
     CHECK(json::parse(rtc->messages.back())["params"]["padding"] == "contain");
 
     TrajectoryBitmap first(120, 120), animated(120, 120), faded(120, 120);
@@ -1259,6 +1302,7 @@ int main() {
         generation_startup_measurement();
         quality_format_and_effect_contracts();
         disabled_quality();
+        generation_safety_check();
         generation_replacement();
         replacement_during_connect();
         explicit_disconnect_cancels_request();

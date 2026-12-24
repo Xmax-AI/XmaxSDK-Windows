@@ -44,50 +44,45 @@ class XmaxRealtimeGenerationManager {
     }
 
     /**
-     * Starts generation and waits for result publication, or updates current conditions; caches conditions
-     * only on success.
+     * Starts generation and waits for result publication before caching the conditions.
      *
      * @param[in,out] stream The current connection's realtime transport controller.
      * @param[in] value The conditions for this generation.
-     * @param[in] updating Whether to update only the current task's conditions.
+     * @param[in] safety_check Whether to enable safety checks for this task.
      * @param[in] cancel The cooperative cancellation predicate.
      * @param[in] on_start_sent Runs after a new start succeeds and before waiting for remote frames.
-     *     Updates skip this callback so playback continues on the current timeline.
      */
-    void run(
+    void start(
         StreamController& stream,
         const Context& value,
-        bool updating,
+        bool safety_check,
         const Cancel& cancel,
         const std::function<void()>& on_start_sent = {}
     ) {
-        if (updating)
-            stream.update(
-                value.prompt,
-                value.reference,
-                value.face,
-                cancel
-            );
-        else {
-            interaction_.clear();
-            const auto deadline = Clock::now() + std::chrono::seconds(30);
-            stream.start(
-                value.prompt,
-                value.reference,
-                value.face,
-                cancel,
-                deadline
-            );
-            if (on_start_sent && !cancel())
-                on_start_sent();
-            stream.wait_remote(cancel, deadline);
-        }
+        interaction_.clear();
+        const auto deadline = Clock::now() + std::chrono::seconds(30);
+        stream.start(value.prompt, value.reference, value.face, safety_check, cancel, deadline);
+        if (on_start_sent && !cancel())
+            on_start_sent();
+        stream.wait_remote(cancel, deadline);
+        require(!cancel(), XMAX_CANCELLED, "Generation cancelled");
+        context = value;
+    }
 
-        require(
-            !cancel(),
-            XMAX_CANCELLED,
-            "Generation cancelled"
-        );
+    /**
+     * Updates the current conditions without changing task-level safety checks.
+     *
+     * @param[in,out] stream The current connection's realtime transport controller.
+     * @param[in] value The replacement generation conditions.
+     * @param[in] cancel The cooperative cancellation predicate.
+     */
+    void update(
+        StreamController& stream,
+        const Context& value,
+        const Cancel& cancel
+    ) {
+        stream.update(value.prompt, value.reference, value.face, cancel);
+        require(!cancel(), XMAX_CANCELLED, "Generation cancelled");
         context = value;
     }
 

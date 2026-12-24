@@ -255,6 +255,7 @@ class XmaxRealtimeManager {
      * requires them.
      * @param[in] local_revision A nonzero revision requires this specific local binding.
      * @param[in] face_restoration An optional override even when using cached conditions.
+     * @param[in] safety_check Overrides the environment default for a new task only.
      * @return The remote stream revision for this connection.
      */
     uint64_t generate(
@@ -263,7 +264,8 @@ class XmaxRealtimeManager {
         std::optional<bool> face_restoration = {},
         bool connect_if_needed = true,
         Cancel caller_cancelled = {},
-        bool update_only = false
+        bool update_only = false,
+        std::optional<bool> safety_check = {}
     );
 
     /**
@@ -670,6 +672,7 @@ class XmaxRealtimeManager {
      *
      * @param[in] context Conditions to commit on success; an empty value reuses the last committed conditions.
      * @param[in] microphone Whether to enable microphone capture if a connection must be created.
+     * @param[in] safety_check The task-specific override, independent of cached conditions.
      */
     uint64_t request_generation(
         std::optional<Context> context,
@@ -678,7 +681,8 @@ class XmaxRealtimeManager {
         std::optional<bool> face_restoration = {},
         bool connect_if_needed = true,
         Cancel caller_cancelled = {},
-        bool update_only = false
+        bool update_only = false,
+        std::optional<bool> safety_check = {}
     );
 
     /**
@@ -759,12 +763,14 @@ class XmaxRealtimeManager {
      *
      * @param[in] context The prompt, reference image, and face-restoration conditions for this generation.
      * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
+     * @param[in] safety_check Overrides the environment default for a new task only.
      *
      * @return True when a new task reached its first result; false when existing conditions were updated.
      */
     bool generate_impl(
         const Context& context,
-        const Cancel& cancel
+        const Cancel& cancel,
+        std::optional<bool> safety_check = {}
     );
 
     /**

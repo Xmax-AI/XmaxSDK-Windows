@@ -25,6 +25,7 @@ namespace xmax::detail {
  * @param[in] prompt The generation prompt, encoded as UTF-8.
  * @param[in] reference A reference image path or service-supported URL; empty omits the reference.
  * @param[in] face Whether to enable face restoration for generation.
+ * @param[in] safety_check Whether to enable safety checks when starting the task.
  * @param[in] target The return dimensions for startup. A zero width uses the generation canvas.
  */
 json generation_event(
@@ -35,6 +36,7 @@ json generation_event(
     const std::string& prompt,
     const std::string& reference,
     bool face,
+    bool safety_check,
     xmax_video_format target
 ) {
     validate_format(format);
@@ -56,6 +58,7 @@ json generation_event(
         const auto [minimum, maximum] = downlink_bitrate(target);
         params["target_size"] = json::array({target.width, target.height});
         params["mirror"] = false;
+        params["health_check"] = safety_check;
         params["min_bitrate"] = minimum;
         params["max_bitrate"] = maximum;
     }

@@ -80,7 +80,7 @@ static void stream_without_core() {
     CHECK(rtc->encoding.format.width == 1728 && rtc->encoding.format.height == 972 && rtc->encoding.format.fps == 24);
     CHECK(rtc->encoding.minimum_bitrate == 500);
     CHECK(rtc->audio_published && rtc->remote_volume == 0 && rtc->observing_media);
-    stream.start("角色✨", "https://ref", true, cancel);
+    stream.start("角色✨", "https://ref", true, true, cancel);
     const auto task = stream.task();
     stream.update("updated", "", false, cancel);
     stream.heartbeat(cancel);
@@ -138,11 +138,11 @@ static void generation_frame_ids() {
     stream.push(Frame{});
     CHECK(rtc->marking.empty());
 
-    expect_error(XMAX_TIMEOUT, [&] { stream.start("p", "", false, cancel, Clock::now()); });
+    expect_error(XMAX_TIMEOUT, [&] { stream.start("p", "", false, true, cancel, Clock::now()); });
     stream.push(Frame{});
     CHECK(rtc->marking.empty());
 
-    stream.start("p", "", false, cancel);
+    stream.start("p", "", false, true, cancel);
     const auto task = stream.task();
     const auto prefix = task + "&ai_generated=true&provider=xmax&frameId=";
     CHECK(task.substr(task.find('?')) == "?os=windows");
@@ -161,7 +161,7 @@ static void generation_frame_ids() {
     stream.stop_generation(cancel);
     stream.push(Frame{});
     CHECK(rtc->marking.empty());
-    stream.start("another", "", false, cancel);
+    stream.start("another", "", false, true, cancel);
     CHECK(stream.task() != task);
     stream.push(Frame{});
     CHECK(rtc->marking == stream.task() + "&ai_generated=true&provider=xmax&frameId=0");
@@ -239,9 +239,9 @@ static void deadline_and_equal_downlink_dimensions() {
     stream.allocate();
     const auto cancel = [] { return false; };
     stream.join({"app", "room", "user", "token", "bot"}, {1920, 240, 90}, false, {}, cancel);
-    expect_error(XMAX_TIMEOUT, [&] { stream.start("p", "", false, cancel, Clock::now()); });
+    expect_error(XMAX_TIMEOUT, [&] { stream.start("p", "", false, true, cancel, Clock::now()); });
     CHECK(rtc->messages_count() == 0);
-    stream.start("p", "", false, cancel);
+    stream.start("p", "", false, true, cancel);
     const auto level = stream.set_quality(1, 5, cancel);
     CHECK(level.quality == 5 && level.width == 1920 && level.height == 240);
     CHECK(rtc->messages_count() == 1);

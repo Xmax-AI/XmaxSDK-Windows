@@ -337,6 +337,15 @@ try
         Check(await realtime.GetRemoteVolumeAsync() == .65f, "rejected creation retains playback volume");
         foreach (var type in new[] { typeof(IXmaxRealtimeManaging), realtime.GetType() })
         {
+            var starts = type.GetMethods().Where(method => method.Name == "StartGenerationAsync")
+                .Select(method => method.GetParameters()).ToArray();
+            Check(starts.Length == 2 && starts.Any(p => p.Length == 4) &&
+                starts.Any(p => p.Length == 5 && p[0].Name == "localStream" && !p[0].IsOptional) &&
+                starts.All(p => p[^4].Name == "context" && p[^3].Name == "faceRestoration" &&
+                    p[^2].Name == "safetyCheck" && p[^2].ParameterType == typeof(bool?) &&
+                    p[^2].HasDefaultValue && p[^2].DefaultValue is null &&
+                    p[^1].ParameterType == typeof(CancellationToken) && p[^1].IsOptional),
+                "generation accepts nullable safetyCheck after faceRestoration and before cancellation");
             var methods = type.GetMethods().Where(method => method.Name == "CreateLocalCameraStreamAsync").ToArray();
             Check(methods.Length == 2 &&
                 methods.Any(m => m.GetParameters()[0].ParameterType == typeof(RealtimeCameraRatio) && !m.GetParameters()[0].IsOptional) &&

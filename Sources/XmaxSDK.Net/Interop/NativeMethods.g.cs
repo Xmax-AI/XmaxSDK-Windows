@@ -219,6 +219,9 @@ internal static unsafe partial class NativeMethods
     internal static partial int xmax_realtime_start_generation_cancellable(nint @realtime, ulong @local_revision, xmax_generation_context* @context, int @face_restoration, ulong* @remote_revision, int @update_only, delegate* unmanaged[Cdecl]<nint, int> @cancel, void* @user_data);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int xmax_realtime_start_generation(nint @realtime, ulong @local_revision, xmax_generation_context* @context, int @face_restoration, int @safety_check, ulong* @remote_revision, int @update_only, delegate* unmanaged[Cdecl]<nint, int> @cancel, void* @user_data);
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int xmax_realtime_create_local_camera_stream_with_encoding(nint @realtime, xmax_local_camera_options* @options, xmax_encoding_config* @encoding);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

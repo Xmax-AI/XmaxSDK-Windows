@@ -205,17 +205,22 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
     /// <remarks>Connect a local stream first. Initial generation requires a context.</remarks>
     /// <param name="context">Initial conditions, or null to reuse successful conditions.</param>
     /// <param name="faceRestoration">Whether to restore the original face for this request.</param>
+    /// <param name="safetyCheck">Enables safety checks for a new task. Null defaults to true in China
+    /// and false globally. Ignored when updating an active task.</param>
     /// <param name="cancellationToken">Cancels this generation request.</param>
     Task StartGenerationAsync(
-        GenerationContext? context = null, bool faceRestoration = false, CancellationToken cancellationToken = default);
+        GenerationContext? context = null, bool faceRestoration = false, bool? safetyCheck = null,
+        CancellationToken cancellationToken = default);
     /// <summary>Connects and generates using a specific local stream and returns the result stream.</summary>
     /// <param name="localStream">The current local media stream.</param>
     /// <param name="context">Initial conditions, or null to reuse successful conditions.</param>
     /// <param name="faceRestoration">Whether to restore the original face for this request.</param>
+    /// <param name="safetyCheck">Enables safety checks for a new task. Null defaults to true in China
+    /// and false globally. Ignored when updating an active task.</param>
     /// <param name="cancellationToken">Cancels this generation request.</param>
     Task<RealtimeMediaStream> StartGenerationAsync(
         RealtimeMediaStream localStream, GenerationContext? context = null, bool faceRestoration = false,
-        CancellationToken cancellationToken = default);
+        bool? safetyCheck = null, CancellationToken cancellationToken = default);
     /// <summary>
     /// Disconnects the server session and RTC, clears generation conditions, and retains local preview.
     /// </summary>

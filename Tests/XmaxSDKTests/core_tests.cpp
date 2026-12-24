@@ -32,8 +32,10 @@ static void protocol() {
     CHECK(value["uid"] == value["session_uid"]);
     CHECK(value["params"]["size"] == json::array({1920, 1080}));
     CHECK(value["params"]["face_replace"] == true);
+    CHECK(value["params"]["health_check"] == true);
     auto changed = generation_event("change_condition", room, "task", {1280, 720, 30}, "p", "", false);
     CHECK(!changed["params"].contains("mirror"));
+    CHECK(!changed["params"].contains("health_check"));
     CHECK(!changed["params"].contains("ref_image_path"));
     CHECK(!changed["params"].contains("target_size"));
     CHECK(bitrate({1920, 1080, 30}).second == 3780);

@@ -32,17 +32,17 @@ internal sealed partial class XmaxRealtime
     /// <remarks>Connect a local stream first. Initial generation requires a context.</remarks>
     /// <param name="context">Initial conditions, or null to reuse successful conditions.</param>
     /// <param name="faceRestoration">Whether to restore the original face for this request.</param>
+    /// <param name="safetyCheck">Overrides the environment default for a new task. Ignored for updates.</param>
     /// <param name="cancellationToken">Cancels this generation request.</param>
     public Task StartGenerationAsync(
         GenerationContext? context = null,
         bool faceRestoration = false,
+        bool? safetyCheck = null,
         CancellationToken cancellationToken = default
-    ) => RunGenerationUpdate(context, faceRestoration, cancellationToken);
-
-    private Task RunGenerationUpdate(GenerationContext? context, bool faceRestoration, CancellationToken cancellationToken) =>
+    ) =>
         operations.Run(value =>
         {
-            ulong revision = StartStream(value, 0, context, faceRestoration, cancellationToken);
+            ulong revision = StartStream(value, 0, context, faceRestoration, safetyCheck, cancellationToken);
             ResetResultInteraction(revision);
             return revision;
         }, cancellationToken);
@@ -51,18 +51,20 @@ internal sealed partial class XmaxRealtime
     /// <param name="localStream">The current local media stream.</param>
     /// <param name="context">Initial conditions, or null to reuse successful conditions.</param>
     /// <param name="faceRestoration">Whether to restore the original face for this request.</param>
+    /// <param name="safetyCheck">Overrides the environment default for a new task. Ignored for updates.</param>
     /// <param name="cancellationToken">Cancels this generation request.</param>
     public Task<RealtimeMediaStream> StartGenerationAsync(
         RealtimeMediaStream localStream,
         GenerationContext? context = null,
         bool faceRestoration = false,
+        bool? safetyCheck = null,
         CancellationToken cancellationToken = default
     )
     {
         ValidateLocalStream(localStream);
         return operations.Run(value =>
         {
-            ulong revision = StartStream(value, localStream.Revision, context, faceRestoration, cancellationToken);
+            ulong revision = StartStream(value, localStream.Revision, context, faceRestoration, safetyCheck, cancellationToken);
             ResetResultInteraction(revision);
             return CreateRemoteStream(value, revision);
         }, cancellationToken);
@@ -102,6 +104,7 @@ internal sealed partial class XmaxRealtime
         ulong revision,
         GenerationContext? context,
         bool faceRestoration,
+        bool? safetyCheck,
         CancellationToken cancellationToken
     )
     {
@@ -118,8 +121,9 @@ internal sealed partial class XmaxRealtime
         var cancellation = GCHandle.Alloc(cancellationToken);
         try
         {
-            int result = NativeMethods.xmax_realtime_start_generation_cancellable(
+            int result = NativeMethods.xmax_realtime_start_generation(
                 value, revision, context is null ? null : &native, faceRestoration ? 1 : 0,
+                safetyCheck switch { true => 1, false => 0, null => -1 },
                 &remote, 0, &IsRequestCancelled, (void*)GCHandle.ToIntPtr(cancellation));
             if (result < 0) cancellationToken.ThrowIfCancellationRequested();
             NativeError.Check(result);

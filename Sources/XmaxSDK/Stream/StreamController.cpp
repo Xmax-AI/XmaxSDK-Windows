@@ -117,6 +117,7 @@ void StreamController::join(
  * @param[in] prompt The generation prompt, encoded as UTF-8.
  * @param[in] reference A reference image path or service-supported URL; empty omits the reference.
  * @param[in] face Whether to enable face restoration for generation.
+ * @param[in] safety_check Whether to enable safety checks for the new task.
  * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
  * @param[in] deadline The startup deadline shared with result publication confirmation.
  */
@@ -124,6 +125,7 @@ void StreamController::start(
     const std::string& prompt,
     const std::string& reference,
     bool face,
+    bool safety_check,
     const Cancel& cancel,
     Clock::time_point deadline
 ) {
@@ -141,7 +143,8 @@ void StreamController::start(
                 "start",
                 prompt,
                 reference,
-                face
+                face,
+                safety_check
             ),
             cancel,
             {},
@@ -356,6 +359,7 @@ xmax_quality_status StreamController::quality() const {
  * @param[in] prompt The generation prompt, encoded as UTF-8.
  * @param[in] reference An optional generation reference image path or URL.
  * @param[in] face Whether to enable face restoration for generation.
+ * @param[in] safety_check The safety setting for start signaling. Ignored for condition updates.
  *
  * @return The generation event JSON ready for room signaling.
  */
@@ -363,7 +367,8 @@ json StreamController::generation_message(
     const std::string& event,
     const std::string& prompt,
     const std::string& reference,
-    bool face
+    bool face,
+    bool safety_check
 ) const {
     const auto target = event == "start" ? quality_at(quality_.down.level, true) : xmax_video_format{};
     auto value = generation_event(
@@ -374,6 +379,7 @@ json StreamController::generation_message(
         prompt,
         reference,
         face,
+        safety_check,
         target
     );
     if (uint64_t(format_.width) * generation_format_.height == uint64_t(format_.height) * generation_format_.width)

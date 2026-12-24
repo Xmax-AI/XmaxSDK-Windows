@@ -420,26 +420,34 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
         return {stream_owner_, revision, false};
     }
 
-    /** Starts or updates generation on an open connection. An empty context reuses successful conditions. */
+    /**
+     * Starts or updates generation on an open connection. An empty context reuses successful conditions.
+     * New tasks default to safety checks in China and no checks globally. Updates ignore safety_check.
+     */
     void start_generation(
         const std::optional<realtime_context>& context = std::nullopt,
         bool face_restoration = false,
+        std::optional<bool> safety_check = std::nullopt,
         xmax_cancellation_fn cancel = nullptr,
         void* user_data = nullptr
     ) {
-        request_generation(0, context, face_restoration, cancel, user_data);
+        request_generation(0, context, face_restoration, safety_check, cancel, user_data);
     }
 
-    /** Connects the local stream if needed, then starts generation and returns the result stream. */
+    /**
+     * Connects the local stream if needed, then starts generation and returns the result stream.
+     * New tasks default to safety checks in China and no checks globally. Updates ignore safety_check.
+     */
     realtime_media_stream start_generation(
         const realtime_media_stream& local_stream,
         const std::optional<realtime_context>& context = std::nullopt,
         bool face_restoration = false,
+        std::optional<bool> safety_check = std::nullopt,
         xmax_cancellation_fn cancel = nullptr,
         void* user_data = nullptr
     ) {
         const auto revision = request_generation(
-            stream_revision(local_stream, true), context, face_restoration, cancel, user_data
+            stream_revision(local_stream, true), context, face_restoration, safety_check, cancel, user_data
         );
         return {stream_owner_, revision, false};
     }
@@ -985,10 +993,21 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
         return stream.track_.revision_;
     }
 
+    // A cancellation callback in the safety_check position would silently convert to true.
+    void start_generation(
+        const std::optional<realtime_context>&, bool, xmax_cancellation_fn, void* = nullptr
+    ) = delete;
+    void start_generation(
+        const realtime_media_stream&, const std::optional<realtime_context>&, bool,
+        xmax_cancellation_fn, void* = nullptr
+    ) = delete;
+
+    /** Submits the safety override separately so cached conditions can use a new task's default. */
     uint64_t request_generation(
         uint64_t local_revision,
         const std::optional<realtime_context>& context,
         bool face_restoration,
+        std::optional<bool> safety_check,
         xmax_cancellation_fn cancel,
         void* user_data
     ) {
@@ -999,8 +1018,9 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
                       face_restoration};
         }
         uint64_t revision = 0;
-        check(xmax_realtime_start_generation_cancellable(
-            get(), local_revision, context ? &native : nullptr, face_restoration, &revision, 0, cancel, user_data
+        check(xmax_realtime_start_generation(
+            get(), local_revision, context ? &native : nullptr, face_restoration,
+            safety_check ? int32_t(*safety_check) : -1, &revision, 0, cancel, user_data
         ));
         return revision;
     }

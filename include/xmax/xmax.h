@@ -2857,6 +2857,33 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_start_generation_cancellable(
 );
 
 /**
+ * Starts generation with a task-specific safety setting or updates the current task's conditions.
+ *
+ * @param[in] realtime The realtime controller.
+ * @param[in] local_revision A ready local stream revision, or zero to require an open connection.
+ * @param[in] context The generation conditions, or NULL to reuse the last successful conditions.
+ * @param[in] face_restoration Zero or one to override face restoration, or -1 to use the conditions' value.
+ * @param[in] safety_check One to enable safety checks, zero to disable them, or -1 for the environment
+ * default (enabled in China, disabled globally). Condition updates ignore this setting.
+ * @param[out] remote_revision Receives the active result stream revision on success.
+ * @param[in] update_only One to require an active generation task or zero to allow startup.
+ * @param[in] cancel The optional cooperative cancellation callback.
+ * @param[in] user_data The callback context borrowed until this call returns.
+ * @return XMAX_OK on success, XMAX_CANCELLED on cancellation, or another negative SDK error.
+ */
+XMAX_API xmax_result XMAX_CALL xmax_realtime_start_generation(
+    xmax_realtime realtime,
+    uint64_t local_revision,
+    const xmax_generation_context* context,
+    int32_t face_restoration,
+    int32_t safety_check,
+    uint64_t* remote_revision,
+    int32_t update_only,
+    xmax_cancellation_fn cancel,
+    void* user_data
+);
+
+/**
  * Creates a camera binding once capture starts. A missing first frame is reported asynchronously.
  *
  * The stream can connect before the preview is attached.

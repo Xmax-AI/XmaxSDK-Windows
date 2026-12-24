@@ -10,12 +10,26 @@
 
 #include <iostream>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #include <xmax/xmax.hpp>
 static_assert(!std::is_copy_constructible_v<xmax::frame> &&
               std::is_nothrow_move_constructible_v<xmax::frame>);
 static_assert(!std::is_copy_constructible_v<xmax::storage> &&
               std::is_nothrow_move_assignable_v<xmax::storage>);
+
+template <class... Args>
+auto can_start(int) -> decltype(std::declval<xmax::realtime&>().start_generation(std::declval<Args>()...),
+                                std::true_type{});
+template <class... Args> auto can_start(...) -> std::false_type;
+
+using conditions = std::optional<xmax::realtime_context>;
+using stream = const xmax::realtime_media_stream&;
+static_assert(!decltype(can_start<conditions, bool, xmax_cancellation_fn>(0))::value);
+static_assert(!decltype(can_start<stream, conditions, bool, xmax_cancellation_fn>(0))::value);
+static_assert(decltype(can_start<conditions, bool, bool, xmax_cancellation_fn>(0))::value);
+static_assert(decltype(can_start<stream, conditions, bool, std::optional<bool>, xmax_cancellation_fn>(0))::value);
+
 int main() {
     if (xmax::logger::configuration().first != XMAX_LOG_NONE)
         return 20;

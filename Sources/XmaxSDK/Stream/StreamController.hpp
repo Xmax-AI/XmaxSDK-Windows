@@ -94,6 +94,7 @@ class StreamController {
      * @param[in] prompt The generation prompt, encoded as UTF-8.
      * @param[in] reference A reference image path or service-supported URL; empty omits the reference.
      * @param[in] face Whether to enable face restoration for generation.
+     * @param[in] safety_check Whether to enable safety checks for the new task.
      * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
      * @param[in] deadline The startup deadline shared with remote publication confirmation.
      */
@@ -101,6 +102,7 @@ class StreamController {
         const std::string& prompt,
         const std::string& reference,
         bool face,
+        bool safety_check,
         const Cancel& cancel,
         Clock::time_point deadline = Clock::time_point::max()
     );
@@ -374,6 +376,7 @@ class StreamController {
      * @param[in] prompt The generation prompt, encoded as UTF-8.
      * @param[in] reference An optional generation reference image path or URL.
      * @param[in] face Whether to enable face restoration for generation.
+     * @param[in] safety_check The safety setting for start signaling. Ignored for condition updates.
      *
      * @return The generation event JSON ready for room signaling.
      */
@@ -381,7 +384,8 @@ class StreamController {
         const std::string& event,
         const std::string& prompt,
         const std::string& reference,
-        bool face
+        bool face,
+        bool safety_check = true
     ) const;
 };
 } // namespace xmax::detail

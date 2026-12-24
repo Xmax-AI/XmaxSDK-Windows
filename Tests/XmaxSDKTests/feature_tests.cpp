@@ -230,7 +230,7 @@ static void quality_policy() {
     stream.allocate();
     const auto cancel = [] { return false; };
     stream.join({"a", "r", "u", "t", "b"}, {1920, 1024, 30}, false, {}, cancel);
-    stream.start("p", "", false, cancel);
+    stream.start("p", "", false, true, cancel);
     double stamp = std::chrono::duration<double>(Clock::now().time_since_epoch()).count() - .1;
     CHECK(stream.observe_quality(1, 4, stamp, cancel).empty());
     CHECK(stream.observe_quality(1, 4, stamp + .001, cancel).empty());

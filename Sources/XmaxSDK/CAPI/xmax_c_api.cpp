@@ -1932,6 +1932,27 @@ xmax_result XMAX_CALL xmax_realtime_start_generation_cancellable(
     xmax_cancellation_fn cancel,
     void* user_data
 ) {
+    return xmax_realtime_start_generation(
+        realtime, local_revision, context, face_restoration, -1, remote_revision, update_only, cancel, user_data
+    );
+}
+
+/**
+ * Starts or updates generation with a safety override scoped to new tasks.
+ *
+ * @see xmax_realtime_start_generation in xmax.h for the contract.
+ */
+xmax_result XMAX_CALL xmax_realtime_start_generation(
+    xmax_realtime realtime,
+    uint64_t local_revision,
+    const xmax_generation_context* context,
+    int32_t face_restoration,
+    int32_t safety_check,
+    uint64_t* remote_revision,
+    int32_t update_only,
+    xmax_cancellation_fn cancel,
+    void* user_data
+) {
     return protect(__func__, [&] {
         handle(realtime);
         handle(remote_revision);
@@ -1940,6 +1961,7 @@ xmax_result XMAX_CALL xmax_realtime_start_generation_cancellable(
             XMAX_INVALID_ARGUMENT,
             "Invalid face restoration flag"
         );
+        require(safety_check >= -1 && safety_check <= 1, XMAX_INVALID_ARGUMENT, "Invalid safety check flag");
         if (context) {
             sized(context);
             handle(context->prompt);
@@ -1952,7 +1974,8 @@ xmax_result XMAX_CALL xmax_realtime_start_generation_cancellable(
             face_restoration == -1 ? std::nullopt : std::optional<bool>(face_restoration != 0),
             local_revision != 0,
             cancellation.predicate(),
-            update_only != 0
+            update_only != 0,
+            safety_check == -1 ? std::nullopt : std::optional<bool>(safety_check != 0)
         );
     });
 }

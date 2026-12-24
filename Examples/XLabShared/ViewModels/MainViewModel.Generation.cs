@@ -40,7 +40,7 @@ internal sealed partial class MainViewModel
     )
     {
         var stream = localStream ?? throw new OperationCanceledException();
-        var result = await target.StartGenerationAsync(stream, context, faceRestoration, cancellationToken);
+        var result = await target.StartGenerationAsync(stream, context, faceRestoration, cancellationToken: cancellationToken);
         if (current == revision)
             RemoteVideo = result.VideoTrack;
     }
