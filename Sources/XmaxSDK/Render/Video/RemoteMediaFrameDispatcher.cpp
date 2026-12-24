@@ -10,6 +10,7 @@
 
 #include "Render/Video/RemoteMediaFrameDispatcher.hpp"
 #include "Foundation/Media/Audio/AudioRenderer.hpp"
+#include "Foundation/Media/FrameConverter.hpp"
 #include <array>
 #include <thread>
 
@@ -146,6 +147,7 @@ struct RemoteMediaFrameDispatcher::Delivery {
 RemoteMediaFrameDispatcher::RemoteMediaFrameDispatcher(size_t maximum_packets, size_t maximum_bytes)
     : immediate_(std::make_unique<Delivery>(maximum_packets, maximum_bytes, false)),
       playback_(std::make_unique<Delivery>(maximum_packets, maximum_bytes, true)),
+      local_(std::make_unique<Delivery>(maximum_packets, maximum_bytes, false)),
       player_([this](auto frame) { playback_->push(std::move(frame)); }) {
     require(maximum_packets && maximum_bytes, XMAX_INVALID_ARGUMENT, "Media queue limits must be positive");
 }
@@ -158,11 +160,13 @@ void RemoteMediaFrameDispatcher::shutdown() {
         if (stopped_) return;
         stopped_ = true;
         stream_ = 0;
+        local_revision_ = 0;
         ready_.notify_all();
     }
     player_.shutdown();
     immediate_->shutdown();
     playback_->shutdown();
+    local_->shutdown();
 }
 
 RemoteMediaListener RemoteMediaFrameDispatcher::listener(RemoteMediaListener value, xmax_media_frame_delivery mode) {
@@ -176,6 +180,52 @@ bool RemoteMediaFrameDispatcher::has_listener() const {
     return immediate_->listening() || playback_->listening();
 }
 
+RemoteMediaListener RemoteMediaFrameDispatcher::local_listener(
+    RemoteMediaListener value
+) {
+    RemoteMediaListener receiver;
+    if (value) {
+        receiver = [callback = std::move(value)](std::shared_ptr<const RemoteMediaFrame> packet) {
+            // Only the local delivery worker owns these input pixels before the app receives them.
+            if (packet->video->format != XMAX_BGRA) {
+                auto pixels = bgra_frame(*packet->video);
+                pixels.metadata = std::move(packet->video->metadata);
+                *packet->video = std::move(pixels);
+            }
+            callback(std::move(packet));
+        };
+    }
+    std::lock_guard lock(ingress_);
+    const bool enabled = stream_ && receiver;
+    auto previous = local_->replace(std::move(receiver));
+    local_revision_ = enabled ? ++next_stream_id : 0;
+    return previous;
+}
+
+void RemoteMediaFrameDispatcher::local_video(
+    const Frame& source,
+    uint64_t revision,
+    std::string_view task,
+    int64_t id
+) {
+    if (!revision || revision != local_revision_ || task.empty() ||
+        size_t(source.width) * source.height * 4 > local_->max_bytes)
+        return;
+
+    auto packet = std::make_shared<RemoteMediaFrame>();
+    packet->type = XMAX_MEDIA_VIDEO;
+    packet->stream_id = revision;
+    packet->presentation_time = {source.timestamp_us, 1000000};
+    packet->discontinuous = false;
+    packet->video = std::make_shared<Frame>(Frame::copy(source.view()));
+    packet->video->metadata.task_id = task;
+    packet->video->metadata.frame_id = id;
+
+    std::lock_guard lock(ingress_);
+    if (revision == local_revision_)
+        local_->push(std::move(packet));
+}
+
 void RemoteMediaFrameDispatcher::rebind(uint64_t token, uint64_t stream) {
     std::lock_guard lock(ingress_);
     if (stopped_ || token < token_) return;
@@ -186,6 +236,8 @@ void RemoteMediaFrameDispatcher::rebind(uint64_t token, uint64_t stream) {
     player_.bind(stream);
     immediate_->clear();
     playback_->clear();
+    local_->clear();
+    local_revision_ = stream && local_->listening() ? ++next_stream_id : 0;
     ready_.notify_all();
 }
 
@@ -234,9 +286,12 @@ void RemoteMediaFrameDispatcher::video(std::shared_ptr<Frame> frame, uint64_t to
     packet->stream_id = stream_;
     packet->discontinuous = false;
     packet->presentation_time = {frame->timestamp_us, 1000000};
+    const bool confirmed = frame->generation_confirmed;
     packet->video = std::move(frame);
     immediate_->push(packet);
     player_.submit(packet);
-    if (!std::exchange(received_, true)) ready_.notify_all();
+    // Keep media delivery independent of the first frame that confirms the active task.
+    if (confirmed && !std::exchange(received_, true))
+        ready_.notify_all();
 }
 } // namespace xmax::detail

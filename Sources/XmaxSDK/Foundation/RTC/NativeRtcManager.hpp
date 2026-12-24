@@ -158,9 +158,15 @@ class NativeRtcManager : public RtcManaging {
 
     /**
      * Copies an I420 view before the native decoder recycles its planes.
+     *
+     * @param[in] frame The decoded video with borrowed plane storage.
+     * @param[in] sei The metadata attached to this frame, or null when absent.
+     * @param[in] size The metadata size in bytes.
      */
     void video(
-        xmax_video_frame frame
+        xmax_video_frame frame,
+        const uint8_t* sei = nullptr,
+        int size = 0
     ) noexcept;
 
     /**

@@ -10,8 +10,26 @@
 
 #pragma once
 #include "Foundation/Common.hpp"
+#include <optional>
+#include <string>
 
 namespace xmax::detail {
+
+/**
+ * Identifies a submitted input or a decoded result carrying the same video metadata.
+ */
+struct VideoFrameMetadata {
+
+    /**
+     * The signaling task ID, empty when the frame carries no valid task identity.
+     */
+    std::string task_id;
+
+    /**
+     * The input sequence number within the task, if supplied by the sender.
+     */
+    std::optional<int64_t> frame_id;
+};
 
 /**
  * Owns video pixels and their layout; external views borrow storage without transferring ownership.
@@ -42,6 +60,16 @@ struct Frame {
      * The horizontal presentation-mirror flag; pixels and publication direction are unchanged.
      */
     bool presentation_mirrored = false;
+
+    /**
+     * Whether this result can confirm startup. Transports without frame metadata use pixel readiness.
+     */
+    bool generation_confirmed = true;
+
+    /**
+     * The identity of this frame, independent of any earlier startup confirmation.
+     */
+    VideoFrameMetadata metadata;
 
     // H.273 color tags on decoded RTC pixels. Value 2 means unspecified.
     uint8_t color_primaries = 2;

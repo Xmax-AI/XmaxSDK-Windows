@@ -2532,38 +2532,72 @@ xmax_result XMAX_CALL xmax_realtime_set_remote_media_frame_listener(
     return xmax_realtime_set_remote_media_frame_listener_for_delivery(realtime, XMAX_MEDIA_DELIVERY_IMMEDIATE, listener);
 }
 
-xmax_result XMAX_CALL xmax_realtime_set_remote_media_frame_listener_for_delivery(
-    xmax_realtime realtime, xmax_media_frame_delivery delivery, const xmax_remote_media_listener* listener
+/**
+ * Shares callback lifetime management between local input and both remote delivery modes.
+ *
+ * @param[in] operation The C entry point for error reporting.
+ * @param[in] realtime The target controller.
+ * @param[in] delivery The remote delivery mode, empty for local input.
+ * @param[in] listener The listener configuration or null to unregister.
+ */
+static xmax_result set_media_listener(
+    const char* operation,
+    xmax_realtime realtime,
+    std::optional<xmax_media_frame_delivery> delivery,
+    const xmax_remote_media_listener* listener
 ) {
     return protect(
-        __func__,
+        operation,
         [&] {
             handle(realtime);
-            require(delivery == XMAX_MEDIA_DELIVERY_IMMEDIATE || delivery == XMAX_MEDIA_DELIVERY_PLAYBACK,
+            require(!delivery || *delivery == XMAX_MEDIA_DELIVERY_IMMEDIATE || *delivery == XMAX_MEDIA_DELIVERY_PLAYBACK,
                     XMAX_INVALID_ARGUMENT, "Unknown remote frame delivery mode");
+            const auto install = [&](RemoteMediaListener callback) {
+                if (delivery)
+                    realtime->session->media_listener(std::move(callback), *delivery);
+                else
+                    realtime->session->local_media_listener(std::move(callback));
+            };
             if (!listener) {
-                realtime->session->media_listener({}, delivery);
+                install({});
                 return;
             }
             sized(listener);
             require(
                 listener->on_frame != nullptr,
                 XMAX_INVALID_ARGUMENT,
-                "A remote media callback is required"
+                "A media callback is required"
             );
 
             auto context = std::make_shared<RemoteListenerContext>();
             context->listener = *listener;
-            realtime->session->media_listener([context](std::shared_ptr<const RemoteMediaFrame> packet) {
+            install([context](std::shared_ptr<const RemoteMediaFrame> packet) {
                 xmax_media_frame_impl borrowed{std::move(packet)};
                 context->listener.on_frame(
                     context->listener.user_data,
                     &borrowed
                 );
-            }, delivery);
+            });
             context->adopted = true;
         }
     );
+}
+
+/** Registers the callback for accepted local video submissions. */
+xmax_result XMAX_CALL xmax_realtime_set_local_media_frame_listener(
+    xmax_realtime realtime,
+    const xmax_remote_media_listener* listener
+) {
+    return set_media_listener(__func__, realtime, std::nullopt, listener);
+}
+
+/** Registers the callback on the selected remote timeline. */
+xmax_result XMAX_CALL xmax_realtime_set_remote_media_frame_listener_for_delivery(
+    xmax_realtime realtime,
+    xmax_media_frame_delivery delivery,
+    const xmax_remote_media_listener* listener
+) {
+    return set_media_listener(__func__, realtime, delivery, listener);
 }
 
 /**
@@ -2600,8 +2634,13 @@ xmax_result XMAX_CALL xmax_media_frame_get_view(
         __func__,
         [&] {
             handle(frame);
-            sized(view);
-            *view = frame->frame->view();
+            // Earlier v2 callers supplied a view ending immediately after the video plane layout.
+            constexpr auto original_size = offsetof(xmax_media_frame_view, task_id);
+            require(view && view->struct_size >= original_size, XMAX_INVALID_ARGUMENT, "Invalid media frame view");
+            auto result = frame->frame->view();
+            if (view->struct_size < sizeof(result))
+                result.struct_size = static_cast<uint32_t>(original_size);
+            std::memcpy(view, &result, result.struct_size);
         }
     );
 }

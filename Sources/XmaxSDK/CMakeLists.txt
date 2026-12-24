@@ -32,6 +32,7 @@ xmax_module(xmax_foundation
   Foundation/Logging/XmaxLogger.cpp
   Foundation/RTC/RtcFactory.cpp
   Foundation/RTC/RtcStatsLogger.cpp
+  Foundation/RTC/RtcVideoFrameSequence.cpp
   Foundation/Media/Audio/MicrophoneDevices.cpp
   Foundation/Media/QuickTimeEdit.cpp
   Foundation/Media/VideoFileReader.cpp

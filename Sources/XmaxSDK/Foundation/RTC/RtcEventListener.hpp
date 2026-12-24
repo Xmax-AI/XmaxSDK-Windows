@@ -11,6 +11,7 @@
 #pragma once
 #include "Foundation/Media/VideoFrame.hpp"
 #include "Foundation/Media/AudioFrame.hpp"
+#include "Foundation/RTC/RtcVideoFrameSequence.hpp"
 
 namespace xmax::detail {
 
@@ -63,5 +64,36 @@ struct RtcEventListener {
      * The copied room-signaling sender account and UTF-8 payload, delivered on a native RTC thread.
      */
     std::function<void(std::string, std::string)> message;
+
+    /**
+     * Returns the active local listener revision before submission, or zero when disabled.
+     */
+    std::function<uint64_t()> local_revision;
+
+    /**
+     * Queues an owned copy of a submitted frame while the caller still owns its pixels.
+     */
+    std::function<void(const Frame&, uint64_t, std::string_view, int64_t)> local_video;
+
+    /**
+     * Reports an accepted input using the exact identity attached to the native frame.
+     *
+     * @param[in] source The borrowed frame submitted to RTC.
+     * @param[in] revision The local observation revision captured before submission.
+     * @param[in] metadata The marking used by the successful submission.
+     */
+    void submitted(
+        const Frame& source,
+        uint64_t revision,
+        const RtcVideoFrameSequence::Payload& metadata
+    ) const noexcept {
+        if (!revision || !metadata.size || !local_video)
+            return;
+        try {
+            local_video(source, revision, metadata.task_id(), metadata.frame_id);
+        } catch (...) {
+            // A recording failure cannot undo an accepted RTC submission.
+        }
+    }
 };
 } // namespace xmax::detail

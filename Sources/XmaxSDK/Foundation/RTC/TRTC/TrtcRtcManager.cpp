@@ -230,13 +230,19 @@ class TrtcRtcManager final : public NativeRtcManager,
         frame.height = source.height;
         frame.length = uint32_t(packed_.size());
         frame.data = reinterpret_cast<char*>(packed_.data());
-        {
-            std::lock_guard lock(engine_mutex_);
-            if (stopped_)
-                return;
-            frame.timestamp = timestamp(source.timestamp_us);
-            cloud_->sendCustomVideoData(TRTCVideoStreamTypeBig, &frame);
-        }
+        std::unique_lock lock(engine_mutex_);
+        if (stopped_)
+            return;
+        frame.timestamp = timestamp(source.timestamp_us);
+        const auto revision = listener_.local_revision ? listener_.local_revision() : 0;
+        const auto metadata = video_frames_.next();
+        // TRTC queues SEI for the next frame. A rejected marking must not interrupt video.
+        const bool marked =
+            metadata.size && cloud_->sendSEIMsg(metadata.bytes.data(), uint32_t(metadata.size), 1);
+        cloud_->sendCustomVideoData(TRTCVideoStreamTypeBig, &frame);
+        lock.unlock();
+        if (marked)
+            listener_.submitted(source, revision, metadata);
     }
 
     /**

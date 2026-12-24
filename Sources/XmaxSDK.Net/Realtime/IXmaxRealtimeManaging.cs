@@ -172,13 +172,24 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
     /// A queued notification is discarded when its listener is released. Generation errors use the existing events.
     /// </remarks>
     Task SetRemoteVideoBeautyErrorListenerAsync(Action<XmaxException>? listener);
+    /// <summary>Registers a serialized listener for local generation video submitted to RTC.</summary>
+    /// <param name="listener">Receives owned video packets. Pass null to stop delivery.</param>
+    /// <remarks>
+    /// Each packet carries the task and frame IDs sent with the input. Preview-only frames and audio are excluded.
+    /// TRTC skips the local callback if it rejects the frame's SEI. TRTC result frames have no IDs.
+    /// Dispose or transfer each packet. Slow handlers may lose frames. An executing callback may finish after removal.
+    /// </remarks>
+    Task SetLocalMediaFrameListenerAsync(Action<RealtimeMediaFrame>? listener);
+
     /// <summary>Registers the immediate listener on a background worker. The listener owns each packet.</summary>
+    /// <remarks>Video packets expose TaskId and FrameId when supplied by the result stream.</remarks>
     Task SetRemoteMediaFrameListenerAsync(Action<RealtimeMediaFrame>? listener);
 
     /// <summary>Registers one serialized background callback per delivery mode. Dispose or transfer each packet.</summary>
     /// <remarks>
     /// Null removes just this mode. An in-flight call can finish after removal. Slow handlers can lose frames.
     /// Playback delivers preview frames and stereo PCM16 before local gain at their presentation time.
+    /// Both modes preserve the task and frame IDs carried by each decoded result.
     /// Consume directly, including while the preview is detached or local monitoring is muted.
     /// </remarks>
     Task SetRemoteMediaFrameListenerAsync(RealtimeMediaFrameDelivery delivery, Action<RealtimeMediaFrame>? listener);

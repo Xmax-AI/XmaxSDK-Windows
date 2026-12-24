@@ -15,6 +15,11 @@ namespace Xmax.SDK;
 
 internal sealed partial class XmaxRealtime
 {
+    /// <inheritdoc/>
+    public Task SetLocalMediaFrameListenerAsync(
+        Action<RealtimeMediaFrame>? listener
+    ) =>
+        operations.Run(value => { MediaFrameRegistration.Set(value, null, listener, NotifyCallbackFault); return 0; });
 
     /// <summary>
     /// Registers one serialized listener for result-user PCM and generated video after SDK beauty on a shared rendering timeline.
@@ -32,7 +37,7 @@ internal sealed partial class XmaxRealtime
         SetRemoteMediaFrameListenerAsync(RealtimeMediaFrameDelivery.Immediate, listener);
 
     public Task SetRemoteMediaFrameListenerAsync(RealtimeMediaFrameDelivery delivery, Action<RealtimeMediaFrame>? listener) =>
-        operations.Run(value => { RemoteMediaRegistration.Set(value, delivery, listener, NotifyCallbackFault); return 0; });
+        operations.Run(value => { MediaFrameRegistration.Set(value, delivery, listener, NotifyCallbackFault); return 0; });
 
     public Task SetRemotePlaybackOffsetAsync(int milliseconds) =>
         Run(value => NativeError.Check(NativeMethods.xmax_realtime_set_remote_playback_offset(value, milliseconds)));

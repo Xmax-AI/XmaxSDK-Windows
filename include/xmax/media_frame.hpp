@@ -15,7 +15,7 @@
 namespace xmax {
 
 /**
- * Owns a remote PCM or video packet whose borrowed media views remain valid until release.
+ * Owns a local input video or remote media packet whose views remain valid until release.
  */
 class media_frame : public detail::owner<xmax_media_frame, xmax_media_frame_release> {
 
@@ -27,7 +27,7 @@ class media_frame : public detail::owner<xmax_media_frame, xmax_media_frame_rele
     using owner::owner;
 
     /**
-     * Returns borrowed PCM or video data with its shared stream identity and presentation time.
+     * Returns borrowed pixels or PCM, timing, and optional task_id and frame_id pointers.
      *
      * @see xmax_media_frame_get_view
      */

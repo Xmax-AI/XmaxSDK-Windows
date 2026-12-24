@@ -358,6 +358,15 @@ class XmaxRealtimeManager {
         RemoteMediaListener listener,
         xmax_media_frame_delivery mode = XMAX_MEDIA_DELIVERY_IMMEDIATE
     );
+
+    /**
+     * Registers an independent serial listener for input frames accepted by RTC.
+     *
+     * @param[in] listener The owned-packet receiver, or an empty function to unregister.
+     */
+    void local_media_listener(
+        RemoteMediaListener listener
+    );
     void playback_offset(int milliseconds) { render_.player().offset(milliseconds); }
 
     /**

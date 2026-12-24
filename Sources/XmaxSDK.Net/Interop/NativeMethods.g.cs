@@ -300,6 +300,9 @@ internal static unsafe partial class NativeMethods
     internal static partial void xmax_string_release(nint @string);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int xmax_realtime_set_local_media_frame_listener(nint @realtime, xmax_remote_media_listener* @listener);
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int xmax_realtime_set_remote_media_frame_listener(nint @realtime, xmax_remote_media_listener* @listener);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

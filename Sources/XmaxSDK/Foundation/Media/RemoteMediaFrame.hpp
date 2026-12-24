@@ -67,6 +67,9 @@ struct RemoteMediaFrame {
         result.duration = duration;
         if (type == XMAX_MEDIA_VIDEO) {
             result.video = video->view();
+            const auto& metadata = video->metadata;
+            result.task_id = metadata.task_id.empty() ? nullptr : metadata.task_id.c_str();
+            result.frame_id = metadata.frame_id ? &*metadata.frame_id : nullptr;
         } else {
             result.audio = {
                 sizeof(xmax_audio_frame),

@@ -32,7 +32,9 @@ typedef char original_event_layout[sizeof(xmax_event) == 856 ? 1 : -1];
 typedef char original_realtime_config_layout[sizeof(xmax_realtime_config) == 16 ? 1 : -1];
 typedef char media_time_layout[sizeof(xmax_media_time) == 16 ? 1 : -1];
 typedef char audio_frame_layout[sizeof(xmax_audio_frame) == 32 ? 1 : -1];
-typedef char media_view_layout[sizeof(xmax_media_frame_view) == 184 ? 1 : -1];
+typedef char media_view_layout[sizeof(xmax_media_frame_view) == 200 ? 1 : -1];
+typedef char media_task_offset[offsetof(xmax_media_frame_view, task_id) == 184 ? 1 : -1];
+typedef char media_id_offset[offsetof(xmax_media_frame_view, frame_id) == 192 ? 1 : -1];
 typedef char media_pcm_offset[offsetof(xmax_media_frame_view, audio) == 56 ? 1 : -1];
 typedef char media_video_offset[offsetof(xmax_media_frame_view, video) == 88 ? 1 : -1];
 #endif

@@ -127,24 +127,30 @@ void StreamController::start(
     const Cancel& cancel,
     Clock::time_point deadline
 ) {
-    room_.task = task_id();
     require(
         room_.joined(),
         XMAX_INVALID_STATE,
         "No RTC room is connected"
     );
     rtc_->unsubscribe_remote_video();
-    room_.send(
-        generation_message(
-            "start",
-            prompt,
-            reference,
-            face
-        ),
-        cancel,
-        {},
-        deadline
-    );
+    room_.task = task_id();
+    rtc_->set_video_task(room_.task);
+    try {
+        room_.send(
+            generation_message(
+                "start",
+                prompt,
+                reference,
+                face
+            ),
+            cancel,
+            {},
+            deadline
+        );
+    } catch (...) {
+        rtc_->set_video_task({});
+        throw;
+    }
 }
 
 /**
@@ -231,6 +237,7 @@ void StreamController::stop_generation(
         "No RTC room is connected"
     );
     room_.cancel_commands();
+    rtc_->set_video_task({});
     const auto task = std::exchange(room_.task, {});
     rtc_->unsubscribe_remote_video();
     std::exception_ptr audio_failure;
@@ -257,6 +264,8 @@ void StreamController::stop_generation(
  */
 void StreamController::stop() noexcept {
     room_.cancel_commands();
+    if (rtc_)
+        rtc_->set_video_task({});
     if (room_.joined() && !room_.task.empty()) {
         try {
             room_.send(

@@ -64,6 +64,7 @@ void check_rtc(
  */
 class AgoraRtcManager final : public RtcManaging,
                        private IRtcEngineEventHandler,
+                       private IMetadataObserver,
                        private IVideoFrameObserver,
                        private agora::media::IAudioFrameObserver {
 
@@ -374,6 +375,10 @@ class AgoraRtcManager final : public RtcManaging,
             media_->registerVideoFrameObserver(this),
             "registerVideoFrameObserver"
         );
+        check_rtc(
+            engine_->registerMediaMetadataObserver(this, IMetadataObserver::VIDEO_METADATA),
+            "registerMediaMetadataObserver"
+        );
 
         check_rtc(
             engine_->setPlaybackAudioFrameBeforeMixingParameters(
@@ -536,6 +541,12 @@ class AgoraRtcManager final : public RtcManaging,
         if (!timestamp_offset_ms_)
             timestamp_offset_ms_ = engine_->getCurrentMonotonicTimeInMs() - source_ms;
         frame.timestamp = source_ms + *timestamp_offset_ms_;
+        const auto revision = callbacks_.local_revision ? callbacks_.local_revision() : 0;
+        auto metadata = video_frames_.next();
+        if (metadata.size) {
+            frame.metadataBuffer = metadata.bytes.data();
+            frame.metadataSize = metadata.size;
+        }
 
         const auto result = media_->pushVideoFrame(&frame);
         const auto submitted = profiling ? Clock::now() : Clock::time_point{};
@@ -543,6 +554,7 @@ class AgoraRtcManager final : public RtcManaging,
         if (profiling)
             video_submission_.record("video", queued, acquired, submitted);
         check_rtc(result, "pushVideoFrame");
+        callbacks_.submitted(f, revision, metadata);
     }
 
     /**
@@ -741,6 +753,7 @@ class AgoraRtcManager final : public RtcManaging,
         }
 
         if (engine) {
+            engine->unregisterMediaMetadataObserver(this, IMetadataObserver::VIDEO_METADATA);
             engine->leaveChannel();
             engine->release();
         }
@@ -755,6 +768,33 @@ class AgoraRtcManager final : public RtcManaging,
     }
 
   private:
+
+    /**
+     * Reserves space for per-frame generation metadata.
+     */
+    int getMaxMetadataSize() override {
+        return RtcVideoFrameSequence::max_size;
+    }
+
+    /**
+     * Leaves metadata on its original external frame when the encoder skips input frames.
+     *
+     * @return False to omit a separate observer payload.
+     */
+    bool onReadyToSendMetadata(
+        Metadata&,
+        VIDEO_SOURCE_TYPE
+    ) override {
+        return false;
+    }
+
+    /**
+     * Ignores incoming metadata events unrelated to local frame submission.
+     */
+    void onMetadataReceived(
+        const Metadata&
+    ) override {
+    }
 
     void ensure_audio_track() {
         if (audio_track_ != invalid_audio_track)
@@ -1513,6 +1553,11 @@ class AgoraRtcManager final : public RtcManaging,
                 std::lock_guard<std::mutex> lock(metadata_mutex_);
                 if (revision != result_video_revision_ || stopping_ || uid != bot_uid_)
                     return true;
+                video_frames_.read_result(
+                    frame,
+                    video.metadata_buffer,
+                    video.metadata_size
+                );
                 if (callbacks_.frame)
                     callbacks_.frame(std::move(frame));
             }

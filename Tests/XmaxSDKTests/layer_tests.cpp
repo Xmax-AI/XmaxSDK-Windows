@@ -98,6 +98,140 @@ static void stream_without_core() {
     CHECK(stream.task().empty());
 }
 
+/**
+ * Captures the metadata at the point where an adapter submits each input frame.
+ */
+struct MarkedVideoRtc : FakeRtc {
+
+    /**
+     * The most recent payload, empty for a frame without a generation task.
+     */
+    std::string marking;
+
+    /**
+     * Whether the next native submission should fail after reserving its frame ID.
+     */
+    bool reject_next = false;
+
+    /**
+     * Records the exact bytes received by the transport.
+     */
+    void push_external_video_frame(
+        const Frame&
+    ) override {
+        const auto payload = video_frames_.next();
+        marking.assign(payload.bytes.begin(), payload.bytes.begin() + payload.size);
+        if (std::exchange(reject_next, false))
+            throw Error(XMAX_RTC_ERROR, "Rejected video frame");
+    }
+};
+
+/**
+ * Checks the numbering of submitted frames across generation and connection boundaries.
+ */
+static void generation_frame_ids() {
+    auto rtc = std::make_shared<MarkedVideoRtc>();
+    StreamController stream([rtc] { return rtc; });
+    stream.allocate();
+    const auto cancel = [] { return false; };
+    stream.join({"app", "room", "user", "token", "bot"}, {1920, 1080, 30}, false, {}, cancel);
+    stream.push(Frame{});
+    CHECK(rtc->marking.empty());
+
+    expect_error(XMAX_TIMEOUT, [&] { stream.start("p", "", false, cancel, Clock::now()); });
+    stream.push(Frame{});
+    CHECK(rtc->marking.empty());
+
+    stream.start("p", "", false, cancel);
+    const auto task = stream.task();
+    const auto prefix = task + "&ai_generated=true&provider=xmax&frameId=";
+    CHECK(task.substr(task.find('?')) == "?os=windows");
+    CHECK(json::parse(rtc->messages.front())["uid"] == task);
+    stream.push(Frame{});
+    CHECK(rtc->marking == prefix + "0");
+    stream.update("updated", "", false, cancel);
+    stream.push(Frame{});
+    CHECK(rtc->marking == prefix + "1");
+    rtc->reject_next = true;
+    expect_error(XMAX_RTC_ERROR, [&] { stream.push(Frame{}); });
+    CHECK(rtc->marking == prefix + "2");
+    stream.push(Frame{});
+    CHECK(rtc->marking == prefix + "3");
+
+    stream.stop_generation(cancel);
+    stream.push(Frame{});
+    CHECK(rtc->marking.empty());
+    stream.start("another", "", false, cancel);
+    CHECK(stream.task() != task);
+    stream.push(Frame{});
+    CHECK(rtc->marking == stream.task() + "&ai_generated=true&provider=xmax&frameId=0");
+    stream.stop();
+    rtc->push_external_video_frame(Frame{});
+    CHECK(rtc->marking.empty());
+}
+
+/**
+ * Checks the byte limit when the decimal ID grows by one digit.
+ */
+static void frame_metadata_capacity() {
+    RtcVideoFrameSequence sequence;
+    const std::string suffix = "?ai_generated=true&provider=xmax&frameId=0";
+    const std::string task(RtcVideoFrameSequence::max_size - suffix.size(), 'a');
+    sequence.reset(task);
+    const auto first = sequence.next();
+    CHECK(first.size == RtcVideoFrameSequence::max_size);
+    CHECK(std::string(first.bytes.begin(), first.bytes.end()) == task + suffix);
+    for (int id = 1; id < 10; ++id)
+        CHECK(sequence.next().size == RtcVideoFrameSequence::max_size);
+    CHECK(sequence.next().size == 0);
+    sequence.reset(task + "a");
+    CHECK(sequence.next().size == 0);
+}
+
+/**
+ * Checks plain and legacy task metadata, including reuse of the same RTC room.
+ */
+static void result_task_confirmation() {
+    RtcVideoFrameSequence frames;
+    Frame frame;
+    const auto confirm = [&](const std::string& text) {
+        frames.read_result(
+            frame,
+            reinterpret_cast<const uint8_t*>(text.data()),
+            static_cast<int>(text.size())
+        );
+        return frame.generation_confirmed;
+    };
+
+    CHECK(!confirm("task-first"));
+    frames.reset("task-first?os=windows");
+    CHECK(!confirm(""));
+    CHECK(!confirm("task-first-extra?frameId=0"));
+    CHECK(!confirm("task-other?taskId=task-first"));
+    CHECK(!confirm("task-first?os=ios#fragment"));
+    CHECK(!confirm("task-first?" + std::string(128, 'x')));
+    CHECK(!confirm(R"({"frameId":0})"));
+    CHECK(!confirm(R"({"taskId":5})"));
+    CHECK(!confirm("{"));
+    CHECK(confirm("task-first?os=ios&frameId=19"));
+    CHECK(frame.metadata.task_id == "task-first?os=ios" && frame.metadata.frame_id == 19);
+    CHECK(confirm(""));
+    CHECK(frame.metadata.task_id.empty() && !frame.metadata.frame_id);
+    CHECK(confirm("task-first?frameId=20&os=ios"));
+    CHECK(frame.metadata.task_id == "task-first?os=ios" && frame.metadata.frame_id == 20);
+
+    frames.reset("task-second?os=windows");
+    CHECK(!confirm("task-first?frameId=0"));
+    CHECK(!confirm(R"({"taskId":"task-first","frameId":0})"));
+    CHECK(frame.metadata.task_id == "task-first" && frame.metadata.frame_id == 0);
+    CHECK(confirm(R"({"taskId":"task-second?os=android","frameId":"unknown"})"));
+    CHECK(frame.metadata.task_id == "task-second?os=android" && !frame.metadata.frame_id);
+    frames.reset("task-third?os=windows");
+    CHECK(confirm("task-third"));
+    frames.reset({});
+    CHECK(!confirm("task-third"));
+}
+
 static void deadline_and_equal_downlink_dimensions() {
     auto rtc = std::make_shared<FakeRtc>();
     StreamController stream([rtc] { return rtc; });
@@ -205,6 +339,9 @@ int main() {
              {"API and byte transport boundary", api_transport_boundary},
              {"server allocation ownership", service_rollback_ownership},
              {"stream without Core", stream_without_core},
+             {"generation frame IDs", generation_frame_ids},
+             {"frame metadata capacity", frame_metadata_capacity},
+             {"decoded result task confirmation", result_task_confirmation},
              {"generation deadline and unchanged downlink dimensions", deadline_and_equal_downlink_dimensions},
              {"media without RTC", media_without_rtc},
              {"media delivery draining", media_stop_drains_delivery},

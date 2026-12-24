@@ -303,6 +303,8 @@ internal unsafe struct xmax_media_frame_view
     public xmax_media_time @duration;
     public xmax_audio_frame @audio;
     public xmax_video_frame @video;
+    public byte* @task_id;
+    public long* @frame_id;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 8)]

@@ -33,7 +33,7 @@ class RenderController {
     BeautyErrorListener beauty_listener(BeautyErrorListener listener) { return beauty_.listener(std::move(listener)); }
     void close_beauty() { beauty_.reset(); }
 
-    /** Waits for a processed result frame after the remote video publication was confirmed. */
+    /** Waits for a processed result frame that can confirm the active generation task. */
     void wait_displayable_result(uint64_t token, const Cancel& cancel) {
         output_.wait_ready(token, Clock::now() + std::chrono::seconds(10), cancel);
     }
@@ -136,6 +136,13 @@ class RenderController {
     }
 
     RealtimeMediaPlayer& player() { return output_.player(); }
+
+    /**
+     * Returns the packet dispatcher shared by local submissions and remote output.
+     */
+    RemoteMediaFrameDispatcher& media_frames() {
+        return output_;
+    }
 
     /** Drain application delivery while the lifecycle executor still accepts callback reentry. */
     void shutdown_output() {

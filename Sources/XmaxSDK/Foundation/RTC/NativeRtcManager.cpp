@@ -252,7 +252,9 @@ void NativeRtcManager::leave_room() noexcept {
 }
 
 void NativeRtcManager::video(
-    xmax_video_frame frame
+    xmax_video_frame frame,
+    const uint8_t* sei,
+    int size
 ) noexcept {
     if (stopped_ || !rendering_ || !listener_.frame)
         return;
@@ -261,7 +263,10 @@ void NativeRtcManager::video(
         frame.pixel_format = XMAX_I420;
         for (int i = 0; i < 3; ++i)
             frame.plane_sizes[i] = frame.strides[i] * (i ? frame.height / 2 : frame.height);
-        listener_.frame(Frame::copy(frame));
+        auto result = Frame::copy(frame);
+        if (provider() == RtcProvider::vertc)
+            video_frames_.read_result(result, sei, size);
+        listener_.frame(std::move(result));
     } catch (...) {
         failed("RTC video callback", -1);
     }

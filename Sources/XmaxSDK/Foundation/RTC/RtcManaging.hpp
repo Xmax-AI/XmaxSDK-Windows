@@ -10,6 +10,7 @@
 
 #pragma once
 #include "Foundation/RTC/RtcEventListener.hpp"
+#include "Foundation/RTC/RtcVideoFrameSequence.hpp"
 #include "Foundation/Media/ExternalAudioPacket.hpp"
 #include "Foundation/RTC/VideoEncodingConfiguration.hpp"
 #include "Foundation/RTC/RoomJoinConfiguration.hpp"
@@ -68,6 +69,17 @@ class RtcManaging {
     virtual void send_room_message(
         const std::string& bytes
     ) = 0;
+
+    /**
+     * Resets the outgoing frame sequence at a generation boundary.
+     *
+     * @param[in] task The active signaling task ID, or an empty string to stop marking frames.
+     */
+    void set_video_task(
+        const std::string& task
+    ) {
+        video_frames_.reset(task);
+    }
 
     /**
      * Publishes owned input pixels; may be called on a media thread.
@@ -170,6 +182,13 @@ class RtcManaging {
      * Leaves RTC and drains frame, event, and failure callbacks before returning.
      */
     virtual void leave_room() noexcept = 0;
+
+  protected:
+
+    /**
+     * The task metadata for adapters that attach SEI directly to each submitted frame.
+     */
+    RtcVideoFrameSequence video_frames_;
 };
 
 /**

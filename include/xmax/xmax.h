@@ -1584,7 +1584,8 @@ typedef struct xmax_audio_frame {
 } xmax_audio_frame;
 
 /**
- * A borrowed view of one remote audio or video packet. Display mirroring does not modify pixels.
+ * A borrowed view of one input video or remote media packet. Display mirroring does not modify pixels.
+ * Local video uses the submitted input timestamp.
  * IMMEDIATE uses receiver timestamps. Recording should use a common origin for both tracks.
  * PLAYBACK uses local monotonic deadlines. Packets are due on arrival, before monitor volume.
  */
@@ -1601,7 +1602,7 @@ typedef struct xmax_media_frame_view {
     xmax_media_type type;
 
     /**
-     * The opaque nonzero identity shared by audio and video of one result binding; reconnecting changes it.
+     * The opaque nonzero identity of one media timeline. Match input and result using task_id and frame_id.
      */
     uint64_t stream_id;
 
@@ -1631,6 +1632,17 @@ typedef struct xmax_media_frame_view {
      */
     xmax_video_frame video;
 
+    /**
+     * The borrowed UTF-8 generation task ID, or NULL for audio or a frame without a task ID.
+     */
+    const char* task_id;
+
+    /**
+     * The borrowed zero-based input frame number in this task, or NULL when unavailable.
+     * Both metadata pointers remain valid for the lifetime of the owning media packet.
+     */
+    const int64_t* frame_id;
+
 } xmax_media_frame_view;
 
 /**
@@ -1655,7 +1667,7 @@ typedef void(XMAX_CALL* xmax_listener_context_release)(
 );
 
 /**
- * A remote media callback and its optional SDK-managed context lifetime.
+ * A local or remote media callback and its optional SDK-managed context lifetime.
  */
 typedef struct xmax_remote_media_listener {
 
@@ -3331,6 +3343,23 @@ XMAX_API const char* XMAX_CALL xmax_string_data(
  */
 XMAX_API void XMAX_CALL xmax_string_release(
     xmax_string string
+);
+
+/**
+ * Observes local generation video submitted to RTC on an independent serial worker.
+ *
+ * @param[in] realtime A valid realtime controller.
+ * @param[in] listener The copied callback configuration, or NULL to discard pending frames and unregister.
+ *
+ * @return XMAX_OK on success, or a negative error code if registration fails.
+ *
+ * @note The input callback supplies BGRA video with the IDs sent to RTC. It excludes preview-only
+ * frames and audio. TRTC skips this callback when it rejects the frame's SEI. TRTC result frames
+ * have no IDs. Ownership and queue limits follow xmax_realtime_set_remote_media_frame_listener.
+ */
+XMAX_API xmax_result XMAX_CALL xmax_realtime_set_local_media_frame_listener(
+    xmax_realtime realtime,
+    const xmax_remote_media_listener* listener
 );
 
 /**

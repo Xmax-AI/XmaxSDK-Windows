@@ -12,29 +12,37 @@ using Xmax.SDK.Interop;
 
 namespace Xmax.SDK;
 
-/// <summary>An owned remote packet delivered on the receiver or playback clock.</summary>
+/// <summary>An owned input video or remote media packet.</summary>
 /// <remarks>Dispose the packet after use or transfer ownership. Delivery is serialized.
 /// Check for discontinuities. Playback packets are due on arrival and must not be scheduled again.</remarks>
 public abstract class RealtimeMediaFrame : IDisposable
 {
     private protected NativeHandle Handle { get; }
 
-    /// <summary>Gets the opaque identity shared by both tracks of the result binding.</summary>
+    /// <summary>Gets the identity of this media timeline. Use TaskId and FrameId to match input and result.</summary>
     public ulong StreamId { get; }
+
+    /// <summary>Gets the generation task ID carried by this video frame, or null when unavailable.</summary>
+    public string? TaskId { get; }
+
+    /// <summary>Gets the zero-based input frame number within the task, or null when unavailable.</summary>
+    public long? FrameId { get; }
 
     /// <summary>Gets whether the track begins a run, changes clock or format, or follows discarded output.</summary>
     public bool IsDiscontinuous { get; }
 
-    /// <summary>Gets the receiver timestamp for Immediate or the host deadline for Playback.</summary>
+    /// <summary>Gets the local input timestamp, remote receiver timestamp, or scheduled playback deadline.</summary>
     public MediaTime PresentationTime { get; }
 
     /// <summary>Gets the exact audio duration or a suggested video duration, which may be unavailable.</summary>
     public MediaTime Duration { get; }
 
-    private protected RealtimeMediaFrame(NativeHandle handle, xmax_media_frame_view view)
+    private protected unsafe RealtimeMediaFrame(NativeHandle handle, xmax_media_frame_view view)
     {
         Handle = handle;
         StreamId = view.stream_id;
+        TaskId = view.task_id == null ? null : NativeError.Text(view.task_id);
+        FrameId = view.frame_id == null ? null : *view.frame_id;
         IsDiscontinuous = view.is_discontinuous != 0;
         PresentationTime = new(view.presentation_time.value, view.presentation_time.timescale);
         Duration = new(view.duration.value, view.duration.timescale);

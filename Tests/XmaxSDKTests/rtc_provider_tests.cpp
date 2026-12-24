@@ -222,7 +222,7 @@ void media() {
 
 struct TestEngine final : NativeRtcManager {
     RtcProvider provider() const noexcept override {
-        return RtcProvider::agora;
+        return transport;
     }
 
     explicit TestEngine(std::atomic<bool>& lease) : NativeRtcManager(lease) {
@@ -233,6 +233,7 @@ struct TestEngine final : NativeRtcManager {
     }
 
     using NativeRtcManager::publication;
+    using NativeRtcManager::video;
 
     void initialize(const RtcRoomJoinConfiguration&, VideoEncodingConfiguration) override {
     }
@@ -271,9 +272,60 @@ struct TestEngine final : NativeRtcManager {
     }
 
     int level = -1;
+    /** The provider whose decoded-frame contract the probe exercises. */
+    RtcProvider transport = RtcProvider::agora;
     std::string video_id;
     std::promise<std::string> audio_ready;
 };
+
+/**
+ * Checks the provider-specific confirmation rules with borrowed decoder planes and SEI bytes.
+ */
+void decoded_video_confirmation() {
+    std::atomic<bool> lease{false};
+    for (const auto& binding : {RtcRoomJoinConfiguration{"app", "room", "user", VeRtcCredentials{}},
+                                RtcRoomJoinConfiguration{"app", "room", "user", TrtcCredentials{}}}) {
+        std::vector<bool> confirmed;
+        std::vector<VideoFrameMetadata> metadata;
+        TestEngine engine(lease);
+        engine.transport = binding.provider();
+        RtcEventListener listener;
+        listener.frame = [&](Frame frame) {
+            confirmed.push_back(frame.generation_confirmed);
+            metadata.push_back(std::move(frame.metadata));
+        };
+        engine.select_remote_user("bot");
+        engine.join_room(binding, {}, false, std::move(listener), running);
+        engine.set_video_task("task-live?os=windows");
+        engine.publication("bot", "stream", true, true);
+        engine.subscribe_remote_video(running, Clock::now() + 1s);
+
+        uint8_t pixels[24]{};
+        xmax_video_frame frame{};
+        frame.width = frame.height = 4;
+        frame.strides[0] = 4;
+        frame.strides[1] = frame.strides[2] = 2;
+        frame.planes[0] = pixels;
+        frame.planes[1] = pixels + 16;
+        frame.planes[2] = pixels + 20;
+        const uint8_t old[] = "task-old?frameId=0";
+        const uint8_t active[] = "task-live?frameId=19";
+        engine.video(frame);
+        engine.video(frame, old, sizeof(old) - 1);
+        engine.video(frame, active, sizeof(active) - 1);
+        if (engine.transport == RtcProvider::vertc) {
+            CHECK(metadata.size() == 3 && metadata[2].task_id == "task-live" && metadata[2].frame_id == 19);
+            engine.video(frame);
+            engine.set_video_task("task-next?os=windows");
+            engine.video(frame, active, sizeof(active) - 1);
+            CHECK((confirmed == std::vector<bool>{false, false, true, true, false}));
+        } else {
+            CHECK((confirmed == std::vector<bool>{true, true, true}));
+            for (const auto& packet : metadata)
+                CHECK(packet.task_id.empty() && !packet.frame_id);
+        }
+    }
+}
 
 void lifecycle() {
     std::atomic<bool> lease{false};
@@ -337,6 +389,7 @@ int main() {
         credentials();
         signaling();
         media();
+        decoded_video_confirmation();
         lifecycle();
         std::cout << "RTC provider tests passed\n";
     } catch (const std::exception& error) {

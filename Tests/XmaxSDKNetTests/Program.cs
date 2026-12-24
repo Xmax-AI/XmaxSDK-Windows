@@ -805,16 +805,34 @@ try
         await task;
         Check(handle.IsClosed, "native handle was not released");
     });
-    await Test("managed immediate and playback listeners coexist and preserve monitor volume", async () =>
+    await Test("managed media IDs are nullable and outlive the borrowed view", () =>
+    {
+        unsafe
+        {
+            using var task = new Utf8("task-sample?os=windows");
+            long id = 0;
+            var view = new xmax_media_frame_view { task_id = task.Pointer, frame_id = &id };
+            using var frame = new RealtimeVideoFrame(new NativeHandle(0, HandleKind.MediaFrame), view);
+            id = 19;
+            task.Pointer[0] = 0;
+            Check(frame.TaskId == "task-sample?os=windows" && frame.FrameId == 0, "metadata was not copied");
+            using var empty = new RealtimeVideoFrame(new NativeHandle(0, HandleKind.MediaFrame), default);
+            Check(empty.TaskId is null && empty.FrameId is null, "missing frame ID must not become zero");
+        }
+        return Task.CompletedTask;
+    });
+    await Test("local, immediate and playback listeners coexist and preserve monitor volume", async () =>
     {
         using var client = new XmaxClient();
         await using var realtime = client.CreateRealtimeManager();
         await realtime.SetRemoteVolumeAsync(.37f);
+        await realtime.SetLocalMediaFrameListenerAsync(frame => frame.Dispose());
         await realtime.SetRemoteMediaFrameListenerAsync(frame => frame.Dispose());
         await realtime.SetRemoteMediaFrameListenerAsync(RealtimeMediaFrameDelivery.Playback, frame => frame.Dispose());
         await realtime.SetRemotePlaybackOffsetAsync(int.MinValue);
         await realtime.SetRemotePlaybackOffsetAsync(int.MaxValue);
         await ThrowsAsync<XmaxException>(() => realtime.SetRemoteMediaFrameListenerAsync((RealtimeMediaFrameDelivery)99, null));
+        await realtime.SetLocalMediaFrameListenerAsync(null);
         await realtime.SetRemoteMediaFrameListenerAsync(null);
         await realtime.SetRemoteMediaFrameListenerAsync(RealtimeMediaFrameDelivery.Playback, null);
         Check(await realtime.GetRemoteVolumeAsync() == .37f, "local volume changed");

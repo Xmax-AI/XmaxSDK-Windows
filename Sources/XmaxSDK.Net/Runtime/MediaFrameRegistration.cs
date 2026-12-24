@@ -1,5 +1,5 @@
 //
-//  RemoteMediaRegistration.cs
+//  MediaFrameRegistration.cs
 //  XmaxSDK
 //
 //  Author: 翁跃庭 (Yueting Weng)
@@ -14,14 +14,29 @@ using Xmax.SDK.Interop;
 
 namespace Xmax.SDK.Runtime;
 
-internal static unsafe class RemoteMediaRegistration
+/// <summary>Retains managed receivers until their local or remote native queue releases them.</summary>
+internal static unsafe class MediaFrameRegistration
 {
     private sealed record Context(Action<RealtimeMediaFrame> Receive, Action<Exception> Failure);
 
-    internal static void Set(nint realtime, RealtimeMediaFrameDelivery delivery, Action<RealtimeMediaFrame>? listener, Action<Exception> failure)
+    /// <summary>Installs a receiver for the selected remote timeline, or local input when delivery is null.</summary>
+    internal static void Set(
+        nint realtime,
+        RealtimeMediaFrameDelivery? delivery,
+        Action<RealtimeMediaFrame>? listener,
+        Action<Exception> failure
+    )
     {
+        void Register(xmax_remote_media_listener* value) =>
+            NativeError.Check(delivery is { } mode
+                ? NativeMethods.xmax_realtime_set_remote_media_frame_listener_for_delivery(realtime, (int)mode, value)
+                : NativeMethods.xmax_realtime_set_local_media_frame_listener(realtime, value));
+
         if (listener is null)
-        { NativeError.Check(NativeMethods.xmax_realtime_set_remote_media_frame_listener_for_delivery(realtime, (int)delivery, null)); return; }
+        {
+            Register(null);
+            return;
+        }
         var context = GCHandle.Alloc(new Context(listener, failure));
         var native = new xmax_remote_media_listener
         {
@@ -29,7 +44,7 @@ internal static unsafe class RemoteMediaRegistration
             on_frame = (nint)(delegate* unmanaged[Cdecl]<void*, nint, void>)&Receive,
             release_user_data = (nint)(delegate* unmanaged[Cdecl]<void*, void>)&Release
         };
-        try { NativeError.Check(NativeMethods.xmax_realtime_set_remote_media_frame_listener_for_delivery(realtime, (int)delivery, &native)); }
+        try { Register(&native); }
         catch { context.Free(); throw; }
         // Ownership transfers to native release_user_data only after registration succeeds.
     }

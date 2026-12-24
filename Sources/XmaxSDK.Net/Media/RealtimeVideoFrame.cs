@@ -12,7 +12,7 @@ using Xmax.SDK.Interop;
 
 namespace Xmax.SDK;
 
-/// <summary>An owned result video frame after SDK video processing.</summary>
+/// <summary>An owned local video submission or a processed result video frame.</summary>
 public sealed class RealtimeVideoFrame : RealtimeMediaFrame
 {
     /// <summary>Gets the decoded width in pixels.</summary>

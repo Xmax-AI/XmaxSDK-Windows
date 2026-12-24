@@ -234,13 +234,41 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
         remote_media_listener(XMAX_MEDIA_DELIVERY_IMMEDIATE, std::move(listener));
     }
 
+    /**
+     * Receives owned input video after RTC accepts the frame's generation metadata.
+     *
+     * @param[in] listener The serialized packet receiver, or an empty function to unregister.
+     * @see xmax_realtime_set_local_media_frame_listener
+     */
+    void local_media_listener(
+        std::function<void(media_frame)> listener
+    ) {
+        set_media_listener(std::nullopt, std::move(listener));
+    }
+
     /** Replaces only the selected delivery mode. Playback frames are already due. */
     void remote_media_listener(xmax_media_frame_delivery delivery, std::function<void(media_frame)> listener) {
+        set_media_listener(delivery, std::move(listener));
+    }
+
+  private:
+
+    /**
+     * Transfers ownership of one callback to the selected native media queue.
+     *
+     * @param[in] delivery The remote delivery mode, or no value for local input.
+     * @param[in] listener The owned packet callback, or an empty function to clear it.
+     */
+    void set_media_listener(
+        std::optional<xmax_media_frame_delivery> delivery,
+        std::function<void(media_frame)> listener
+    ) {
+        const auto install = [&](const xmax_remote_media_listener* value) {
+            check(delivery ? xmax_realtime_set_remote_media_frame_listener_for_delivery(get(), *delivery, value)
+                           : xmax_realtime_set_local_media_frame_listener(get(), value));
+        };
         if (!listener) {
-            check(xmax_realtime_set_remote_media_frame_listener_for_delivery(
-                get(), delivery,
-                nullptr
-            ));
+            install(nullptr);
             return;
         }
 
@@ -258,12 +286,11 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
             context.get(),
             [](void* user_data) { delete static_cast<std::function<void(media_frame)>*>(user_data); }
         };
-        check(xmax_realtime_set_remote_media_frame_listener_for_delivery(
-            get(), delivery,
-            &registration
-        ));
+        install(&registration);
         context.release();
     }
+
+  public:
 
     /**
      * Creates a local camera stream once capture starts. A missing first frame is reported asynchronously.

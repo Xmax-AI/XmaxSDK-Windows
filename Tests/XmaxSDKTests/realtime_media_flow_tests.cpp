@@ -11,6 +11,7 @@
 #include "Core/Realtime/XmaxRealtimeManager.hpp"
 #include "TestSupport.hpp"
 #include <condition_variable>
+#include <future>
 #include <iostream>
 
 namespace {
@@ -96,6 +97,75 @@ std::optional<json> last_event(FakeRtc& rtc, const char* event) {
             return value;
     }
     return {};
+}
+
+/**
+ * Verifies that frame delivery continues while startup waits for the current task's first result.
+ */
+void generation_waits_for_matching_task() {
+    /** Delivers decoder callbacks independently of the subscription notification. */
+    struct ResultRtc final : FakeRtc {
+        /** Signals that the test can send results for the new task. */
+        std::promise<void> subscribed;
+
+        /** Completes subscription without injecting a synthetic first frame. */
+        void subscribe_remote_video(
+            const Cancel&,
+            Clock::time_point
+        ) override {
+            subscribed.set_value();
+        }
+
+        /** Submits a decoded result with the supplied frame metadata. */
+        void result(
+            int64_t timestamp,
+            const std::string& sei
+        ) {
+            auto frame = pixels(32, 16, timestamp);
+            video_frames_.read_result(
+                frame,
+                reinterpret_cast<const uint8_t*>(sei.data()),
+                static_cast<int>(sei.size())
+            );
+            callbacks.frame(std::move(frame));
+        }
+    };
+
+    auto rtc = std::make_shared<ResultRtc>();
+    auto subscribed = rtc->subscribed.get_future();
+    std::atomic<int64_t> delivered{0};
+    Config config;
+    config.key = "test";
+    XmaxRealtimeManager sdk(
+        std::make_shared<ApiService>(config, std::make_shared<FakeHttp>()),
+        [rtc] { return rtc; }
+    );
+    sdk.prepare({1280, 720, 30});
+    sdk.connect(false);
+    sdk.media_listener([&](auto packet) {
+        if (packet->video)
+            delivered = packet->video->timestamp_us;
+    });
+    auto startup = std::async(std::launch::async, [&] { sdk.start("test", "", false, false); });
+    CHECK(subscribed.wait_for(2s) == std::future_status::ready);
+    const auto start = last_event(*rtc, "start");
+    CHECK(start.has_value());
+    const auto task = start->at("uid").get<std::string>();
+    rtc->result(10000, "task-previous?frameId=0");
+    wait_until([&] { return delivered == 10000; });
+    rtc->result(50000, "");
+    wait_until([&] { return delivered == 50000; });
+    CHECK(startup.wait_for(50ms) == std::future_status::timeout);
+    xmax_event event{};
+    while (sdk.poll(event))
+        CHECK(event.type != XMAX_EVENT_STATE || event.state != XMAX_GENERATING);
+
+    rtc->result(90000, task.substr(0, task.find('?')) + "?frameId=19");
+    CHECK(startup.wait_for(2s) == std::future_status::ready);
+    startup.get();
+    CHECK(sdk.state_snapshot().state == XMAX_GENERATING);
+    CHECK(sdk.state_snapshot().task_id == task);
+    sdk.disconnect(true);
 }
 
 void camera_stream_generation_lifecycle() {
@@ -284,6 +354,7 @@ void camera_stream_generation_lifecycle() {
 int main() {
     try {
         camera_stream_generation_lifecycle();
+        generation_waits_for_matching_task();
         unpublished_before_first_frame();
         std::cout << "Realtime media flow checks passed\n";
         return 0;

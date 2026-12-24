@@ -209,6 +209,8 @@ int main(void) {
     printf("offsetof xmax_media_frame_view duration %zu\n", offsetof(xmax_media_frame_view, duration));
     printf("offsetof xmax_media_frame_view audio %zu\n", offsetof(xmax_media_frame_view, audio));
     printf("offsetof xmax_media_frame_view video %zu\n", offsetof(xmax_media_frame_view, video));
+    printf("offsetof xmax_media_frame_view task_id %zu\n", offsetof(xmax_media_frame_view, task_id));
+    printf("offsetof xmax_media_frame_view frame_id %zu\n", offsetof(xmax_media_frame_view, frame_id));
     printf("sizeof xmax_remote_media_listener %zu\n", sizeof(xmax_remote_media_listener));
     printf("offsetof xmax_remote_media_listener struct_size %zu\n", offsetof(xmax_remote_media_listener, struct_size));
     printf("offsetof xmax_remote_media_listener on_frame %zu\n", offsetof(xmax_remote_media_listener, on_frame));

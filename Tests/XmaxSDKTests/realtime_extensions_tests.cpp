@@ -709,6 +709,88 @@ static void XMAX_CALL release_media_context(void* context) {
     delete value;
 }
 
+/**
+ * Verifies task identity, input ownership, and callback replacement across the native API.
+ */
+static void generation_frame_listeners() {
+    /** Emulates the native acceptance boundary and the server echoing the submitted marking. */
+    struct SubmissionRtc : FakeRtc {
+        /** Reserves a number even when the native transport rejects the frame. */
+        void submit(
+            const Frame& source,
+            bool accepted
+        ) {
+            const auto revision = callbacks.local_revision();
+            const auto payload = video_frames_.next();
+            if (!accepted)
+                return;
+            callbacks.submitted(source, revision, payload);
+            if (payload.size) {
+                auto result = video(source.timestamp_us);
+                video_frames_.read_result(result, payload.bytes.data(), payload.size);
+                callbacks.frame(std::move(result));
+            }
+        }
+    };
+    auto rtc = std::make_shared<SubmissionRtc>();
+    auto* native = new xmax_realtime_impl(std::make_unique<XmaxRealtimeManager>(api(), [rtc] { return rtc; }));
+    xmax::realtime controller(native);
+    controller.remote_video_beauty(std::nullopt);
+    auto local = std::make_shared<MediaProbe>();
+    auto remote = std::make_shared<MediaProbe>();
+    controller.local_media_listener([local](xmax::media_frame frame) { local->add(std::move(frame)); });
+    controller.prepare({640, 480, 30});
+    controller.connect(controller.local_stream());
+    rtc->submit(video(), true);
+    controller.start_generation(xmax::realtime_context{"test", {}});
+    controller.remote_media_listener([remote](xmax::media_frame frame) { remote->add(std::move(frame)); });
+    const auto task = controller.state().task_id;
+    auto source = video();
+    rtc->submit(source, true);
+    source.planes[0][0] = 0;
+    local->wait(1);
+    remote->wait(1);
+    rtc->submit(video(1033333), false);
+    auto planar = video(1066666);
+    planar.format = XMAX_I420;
+    planar.strides[0] = 4;
+    planar.strides[1] = planar.strides[2] = 2;
+    planar.planes[0].assign(16, 100);
+    planar.planes[1].assign(4, 128);
+    planar.planes[2].assign(4, 128);
+    rtc->submit(planar, true);
+    local->wait(2);
+    remote->wait(2);
+
+    const auto stale = rtc->callbacks.local_revision();
+    controller.local_media_listener({});
+    CHECK(!rtc->callbacks.local_revision());
+    auto replacement = std::make_shared<MediaProbe>();
+    controller.local_media_listener([replacement](xmax::media_frame frame) { replacement->add(std::move(frame)); });
+    rtc->callbacks.local_video(source, stale, "task-old", 123);
+    rtc->submit(video(1100000), true);
+    replacement->wait(1);
+    controller.close();
+    CHECK(local->frames.size() == 2 && replacement->frames.size() == 1);
+    CHECK(*replacement->frames[0].view().frame_id == 3);
+    for (auto& probe : {local, remote}) {
+        const auto first = probe->frames.at(0).view();
+        const auto next = probe->frames.at(1).view();
+        CHECK(first.task_id && first.task_id == task && first.frame_id && *first.frame_id == 0);
+        CHECK(next.task_id && next.task_id == task && next.frame_id && *next.frame_id == 2);
+        CHECK(first.video.planes[0][0] == 0x41 && next.video.pixel_format == XMAX_BGRA);
+        CHECK(first.stream_id == next.stream_id && first.is_discontinuous);
+    }
+
+    // A caller built against the original v2 view must never receive writes past its final video field.
+    xmax_media_frame_view previous{};
+    previous.struct_size = offsetof(xmax_media_frame_view, task_id);
+    previous.task_id = "unchanged";
+    CHECK(xmax_media_frame_get_view(local->frames.at(0).get(), &previous) == XMAX_OK);
+    CHECK(previous.struct_size == offsetof(xmax_media_frame_view, task_id));
+    CHECK(std::string(previous.task_id) == "unchanged" && previous.video.width == 4);
+}
+
 static void local_playback_bridge() {
     auto rtc = std::make_shared<FakeRtc>();
     auto native = new xmax_realtime_impl(std::make_unique<XmaxRealtimeManager>(api(), [rtc] { return rtc; }));
@@ -746,7 +828,9 @@ static void playback_bridge() {
     controller.volume(0);
     const auto start = Clock::now();
     rtc->callbacks.audio(audio());
-    rtc->callbacks.frame(video());
+    auto result = video();
+    result.metadata = {"task-playback", 19};
+    rtc->callbacks.frame(std::move(result));
     immediate->wait(2);
     controller.remote_media_listener({});
     CHECK(rtc->observing_media);
@@ -759,8 +843,13 @@ static void playback_bridge() {
             const auto value = packet.view();
             CHECK(value.stream_id == immediate->frames.front().view().stream_id);
             CHECK(value.presentation_time.timescale == 1000000);
-            if (value.type == XMAX_MEDIA_VIDEO) visible = value.video.planes[0][0] == 0x41;
+            if (value.type == XMAX_MEDIA_VIDEO) {
+                visible = value.video.planes[0][0] == 0x41;
+                CHECK(value.task_id && std::string(value.task_id) == "task-playback");
+                CHECK(value.frame_id && *value.frame_id == 19);
+            }
             else {
+                CHECK(!value.task_id && !value.frame_id);
                 CHECK(value.audio.channels == 2);
                 for (size_t i = 0; i < value.audio.samples_per_channel * 4; ++i)
                     audible |= value.audio.data[i] != 0;
@@ -1189,6 +1278,7 @@ int main() {
         public_camera_creation_validation();
         destruction_with_inflight_source_reference();
         public_media_bridge();
+        generation_frame_listeners();
         local_playback_bridge();
         playback_bridge();
         std::cout << "Realtime request replacement, quality options, external failures and remote media output passed\n";

@@ -587,6 +587,12 @@ void XmaxRealtimeManager::connect_impl(
                 emit_timing(timing_.snapshot());
         });
     };
+    callbacks.local_revision = [this, epoch] {
+        return lifecycle_.epoch() == epoch ? render_.media_frames().local_revision() : uint64_t{0};
+    };
+    callbacks.local_video = [this](const Frame& source, uint64_t revision, std::string_view task, int64_t id) {
+        render_.media_frames().local_video(source, revision, task, id);
+    };
     callbacks.frame = [this, epoch](Frame frame) {
         if (lifecycle_.epoch() == epoch)
             render_.receive(
@@ -838,6 +844,15 @@ void XmaxRealtimeManager::media_listener(
     });
 }
 
+void XmaxRealtimeManager::local_media_listener(
+    RemoteMediaListener listener
+) {
+    RemoteMediaListener previous;
+    lifecycle_.sync([this, &previous, listener = std::move(listener)]() mutable {
+        previous = render_.media_frames().local_listener(std::move(listener));
+    });
+}
+
 /**
  * Returns the current uplink and downlink quality levels and effective video formats.
  *
@@ -904,6 +919,7 @@ Lifecycle::CleanupResult XmaxRealtimeManager::cleanup(
     if (close) {
         heartbeat_listener({});
         render_.player().offset(0);
+        render_.media_frames().local_listener({});
         render_.media_listener({});
         render_.media_listener({}, XMAX_MEDIA_DELIVERY_PLAYBACK);
         render_.close_beauty();

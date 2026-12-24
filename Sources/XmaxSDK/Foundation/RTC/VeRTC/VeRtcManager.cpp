@@ -180,9 +180,21 @@ class VeRtcManager final : public NativeRtcManager,
             frame.plane_data[i] = const_cast<uint8_t*>(source.planes[i].data());
             frame.plane_stride[i] = int(source.strides[i]);
         }
-        std::lock_guard lock(engine_mutex_);
-        if (!stopped_)
-            check(engine_->pushExternalVideoFrame(frame), "pushExternalVideoFrame");
+        std::unique_lock lock(engine_mutex_);
+        if (stopped_)
+            return;
+        const auto revision = listener_.local_revision ? listener_.local_revision() : 0;
+        auto metadata = video_frames_.next();
+        if (metadata.size) {
+            frame.sei_data = metadata.bytes.data();
+            frame.sei_data_size = metadata.size;
+        }
+        const auto result = engine_->pushExternalVideoFrame(frame);
+        // VeRTC can accept a frame even when its timestamp interval differs from the push interval.
+        if (result != kReturnStatusVideoTimeStampWarning)
+            check(result, "pushExternalVideoFrame");
+        lock.unlock();
+        listener_.submitted(source, revision, metadata);
     }
 
     /**
@@ -421,7 +433,9 @@ class VeRtcManager final : public NativeRtcManager,
             frame.planes[i] = input->planeData(i);
             frame.strides[i] = size_t(input->planeStride(i));
         }
-        video(frame);
+        int size = 0;
+        const auto* sei = input->seiData(size);
+        video(frame, sei, size);
         return true;
     }
 

@@ -113,6 +113,10 @@ bool RemoteVideoBeautyPipeline::current(const Pending& value) const {
 void RemoteVideoBeautyPipeline::deliver(const Pending& value, std::shared_ptr<Frame> result) {
     if (value.sequence <= lastOutput_) return;
     lastOutput_ = value.sequence;
+    if (result != value.frame) {
+        result->generation_confirmed = value.frame->generation_confirmed;
+        result->metadata = value.frame->metadata;
+    }
     output_(std::move(result), value.token);
 }
 void RemoteVideoBeautyPipeline::prepareFrames() {

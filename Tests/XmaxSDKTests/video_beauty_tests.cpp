@@ -32,7 +32,11 @@ struct Stub : VideoBeautyProcessor {
         int call = ++calls;
         if (fails) throw Error(XMAX_MEDIA_ERROR, "Synthetic beauty failure");
         if (pressure && call == 1) return {};
-        auto result = std::make_shared<Frame>(input); result->planes[0][0] = 77; return result;
+        auto result = std::make_shared<Frame>(input);
+        // A processor can return new pixels without retaining the transport's task confirmation.
+        result->generation_confirmed = true;
+        result->planes[0][0] = 77;
+        return result;
     }
 };
 static void contracts() {
@@ -45,11 +49,15 @@ static void contracts() {
         ++created; return std::make_unique<Stub>(calls);
     });
     pipeline.listener([&](auto) { ++failures; }); pipeline.bind(1, true);
-    auto raw = frame(); pipeline.submit(raw, 1); eventually([&] { return outputs == 1; });
+    auto raw = frame();
+    raw->generation_confirmed = false;
+    pipeline.submit(raw, 1);
+    eventually([&] { return outputs == 1; });
     CHECK(delivered == raw && created == 0 && calls == 0);
     pipeline.configure(BeautyOptions{sizeof(BeautyOptions), 0, 0, 0, 0});
     pipeline.submit(raw, 1); eventually([&] { return outputs == 2; });
     CHECK(delivered->timestamp_us == 1 && delivered->planes[0][0] == 77 && raw->planes[0][0] == 33);
+    CHECK(!delivered->generation_confirmed);
     for (float invalid : {-0.1f, 1.1f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
         expect_error(XMAX_INVALID_ARGUMENT, [&] { pipeline.configure(BeautyOptions{sizeof(BeautyOptions), invalid, 0, 0, 0}); });
     }
