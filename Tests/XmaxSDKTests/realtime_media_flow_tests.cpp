@@ -58,6 +58,23 @@ struct Camera final : CameraCapture {
 
 struct AudioRtc final : FakeRtc {
     bool fail_audio_update = false;
+
+    /**
+     * Rejects one PCM packet independently of changes to track publication.
+     */
+    bool reject_next_packet = false;
+
+    /**
+     * Forwards subsequent packets from the same microphone capture.
+     */
+    void push_external_audio_frame(
+        const ExternalAudioPacket& packet
+    ) override {
+        if (std::exchange(reject_next_packet, false))
+            throw Error(XMAX_RTC_ERROR, "Rejected microphone packet");
+        FakeRtc::push_external_audio_frame(packet);
+    }
+
     void publish_local_audio(bool enabled) override {
         require(!fail_audio_update, XMAX_RTC_ERROR, "PCM publication update failed");
         FakeRtc::publish_local_audio(enabled);
@@ -100,20 +117,20 @@ std::optional<json> last_event(FakeRtc& rtc, const char* event) {
 }
 
 /**
- * Verifies that frame delivery continues while startup waits for the current task's first result.
+ * Checks that each task on a shared connection starts playback and callbacks with its own first result.
  */
 void generation_waits_for_matching_task() {
     /** Delivers decoder callbacks independently of the subscription notification. */
     struct ResultRtc final : FakeRtc {
-        /** Signals that the test can send results for the new task. */
-        std::promise<void> subscribed;
+        /** Counts tasks ready to receive decoded frames. */
+        std::atomic<int> subscriptions{0};
 
         /** Completes subscription without injecting a synthetic first frame. */
         void subscribe_remote_video(
             const Cancel&,
             Clock::time_point
         ) override {
-            subscribed.set_value();
+            ++subscriptions;
         }
 
         /** Submits a decoded result with the supplied frame metadata. */
@@ -132,39 +149,76 @@ void generation_waits_for_matching_task() {
     };
 
     auto rtc = std::make_shared<ResultRtc>();
-    auto subscribed = rtc->subscribed.get_future();
     std::atomic<int64_t> delivered{0};
+    std::atomic<int64_t> played{0};
     Config config;
     config.key = "test";
     XmaxRealtimeManager sdk(
         std::make_shared<ApiService>(config, std::make_shared<FakeHttp>()),
-        [rtc] { return rtc; }
+        [rtc] { return rtc; },
+        10s,
+        [] { return std::make_unique<Camera>(); }
     );
-    sdk.prepare({1280, 720, 30});
-    sdk.connect(false);
+    sdk.create_local_camera_stream(
+        "camera-one",
+        {1920, 1080, 30},
+        false
+    );
+    const auto remote = sdk.connect(false);
     sdk.media_listener([&](auto packet) {
         if (packet->video)
             delivered = packet->video->timestamp_us;
     });
-    auto startup = std::async(std::launch::async, [&] { sdk.start("test", "", false, false); });
-    CHECK(subscribed.wait_for(2s) == std::future_status::ready);
-    const auto start = last_event(*rtc, "start");
-    CHECK(start.has_value());
-    const auto task = start->at("uid").get<std::string>();
-    rtc->result(10000, "task-previous?frameId=0");
-    wait_until([&] { return delivered == 10000; });
-    rtc->result(50000, "");
-    wait_until([&] { return delivered == 50000; });
-    CHECK(startup.wait_for(50ms) == std::future_status::timeout);
-    xmax_event event{};
-    while (sdk.poll(event))
-        CHECK(event.type != XMAX_EVENT_STATE || event.state != XMAX_GENERATING);
+    sdk.media_listener(
+        [&](auto packet) {
+            if (packet->video)
+                played = packet->video->timestamp_us;
+        },
+        XMAX_MEDIA_DELIVERY_PLAYBACK
+    );
 
-    rtc->result(90000, task.substr(0, task.find('?')) + "?frameId=19");
-    CHECK(startup.wait_for(2s) == std::future_status::ready);
-    startup.get();
-    CHECK(sdk.state_snapshot().state == XMAX_GENERATING);
-    CHECK(sdk.state_snapshot().task_id == task);
+    std::string previous = "task-previous";
+    for (int round = 1; round <= 2; ++round) {
+        delivered = played = 0;
+        auto startup = std::async(std::launch::async, [&, round] {
+            if (round == 1)
+                sdk.start("test", "", false, false);
+            else
+                sdk.switch_camera("camera-two");
+        });
+        wait_until([&] { return rtc->subscriptions == round; });
+        const auto start = last_event(*rtc, "start");
+        CHECK(start.has_value());
+        const auto task = start->at("uid").get<std::string>();
+        const auto base = task.substr(0, task.find('?'));
+        CHECK(base != previous);
+
+        rtc->result(10000, previous + "?frameId=0");
+        CHECK(startup.wait_for(50ms) == std::future_status::timeout);
+        CHECK(delivered == 0 && played == 0 && !sdk.acquire_frame(remote));
+        rtc->result(50000, "");
+        CHECK(startup.wait_for(50ms) == std::future_status::timeout);
+        CHECK(delivered == 0 && played == 0 && !sdk.acquire_frame(remote));
+        xmax_event event{};
+        while (sdk.poll(event))
+            CHECK(event.type != XMAX_EVENT_STATE || event.state != XMAX_GENERATING);
+
+        rtc->result(90000, base + "?frameId=19");
+        CHECK(startup.wait_for(2s) == std::future_status::ready);
+        startup.get();
+        CHECK(sdk.state_snapshot().state == XMAX_GENERATING);
+        CHECK(sdk.state_snapshot().task_id == task);
+        wait_until([&] { return delivered == 90000 && played == 90000; });
+        const auto first = sdk.acquire_frame(remote);
+        CHECK(first && first->metadata.frame_id == 19 && first->metadata.task_id == base);
+
+        // Missing SEI after confirmation must not interrupt playback.
+        rtc->result(130000, "");
+        wait_until([&] { return delivered == 130000 && played == 130000; });
+        previous = base;
+        while (sdk.poll(event)) {}
+    }
+    CHECK(rtc->joins == 1);
     sdk.disconnect(true);
 }
 
@@ -258,6 +312,17 @@ void camera_stream_generation_lifecycle() {
     CHECK(sdk.generate(&generate, local, true) == remote);
     CHECK(rtc->joins == 1 && sdk.state_snapshot().state == XMAX_GENERATING);
     const auto existing_task = std::string(sdk.state_snapshot().task_id);
+    const auto active = microphone.devices.back();
+    const auto accepted = rtc->audio_packets.size();
+    rtc->reject_next_packet = true;
+    active->sample(40000, 120);
+    CHECK(!rtc->reject_next_packet && rtc->audio_packets.size() == accepted);
+    active->sample(50000, 120);
+    CHECK(active->active && sdk.microphone_enabled() && microphone.devices.back() == active);
+    CHECK(rtc->audio_packets.size() == accepted + 1 && rtc->audio_packets.back().timestamp_us == 50000);
+    CHECK(sdk.state_snapshot().state == XMAX_GENERATING && existing_task == sdk.state_snapshot().task_id);
+    CHECK(rtc->leaves == 0 && rtc->joins == 1);
+
     rtc->auto_ack = false;
     const auto messages_before_update = rtc->messages_count();
     expect_error(XMAX_CANCELLED, [&] {

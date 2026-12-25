@@ -37,11 +37,10 @@ class NativeRtcManager : public RtcManaging {
     ) final;
 
     /**
-     * Initializes external tracks, waits for room entry and starts publication.
+     * Binds room callbacks, waits for room entry and starts publication.
      */
     void join_room(
         const RtcRoomJoinConfiguration&,
-        VideoEncodingConfiguration,
         bool,
         RtcEventListener,
         const Cancel&
@@ -94,7 +93,7 @@ class NativeRtcManager : public RtcManaging {
     std::mutex engine_mutex_;
 
     /**
-     * Immutable between opening the engine and draining its callbacks.
+     * Immutable between preparing the room and draining its callbacks.
      */
     RtcEventListener listener_;
 
@@ -104,7 +103,7 @@ class NativeRtcManager : public RtcManaging {
     std::atomic<bool> rendering_{false};
 
     /**
-     * True before native callback registration and after shutdown starts.
+     * True until room callbacks are bound and after shutdown starts.
      */
     std::atomic<bool> stopped_{true};
 
@@ -157,7 +156,7 @@ class NativeRtcManager : public RtcManaging {
     );
 
     /**
-     * Copies an I420 view before the native decoder recycles its planes.
+     * Converts borrowed I420 planes to the BGRA frame shared by result views and media listeners.
      *
      * @param[in] frame The decoded video with borrowed plane storage.
      * @param[in] sei The metadata attached to this frame, or null when absent.
@@ -203,14 +202,6 @@ class NativeRtcManager : public RtcManaging {
     );
 
   private:
-
-    /**
-     * Initializes native external inputs without joining a room.
-     */
-    virtual void initialize(
-        const RtcRoomJoinConfiguration&,
-        VideoEncodingConfiguration
-    ) = 0;
 
     /**
      * Starts asynchronous room entry once the controller is still current.

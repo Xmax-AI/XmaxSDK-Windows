@@ -21,7 +21,10 @@ internal sealed partial class XmaxRealtime
     /// <param name="microphone">The microphone selected for connection; omission disables capture.</param>
     /// <param name="mirror">An explicit mirror override; null selects automatic front/default-device mirroring.</param>
     /// <param name="rotation">Clockwise rotation applied before mirroring, defaulting to zero.</param>
-    /// <param name="warmupMs">Finite non-negative warmup at connection time before publication.</param>
+    /// <param name="warmupMs">
+    /// Finite, non-negative camera warmup in milliseconds from the start of each connection.
+    /// Room entry can proceed during warmup. Local audio and video frames wait until it ends.
+    /// </param>
     /// <returns>The local stream. Bind its video track to a preview for first-frame readiness.</returns>
     /// <remarks>Creation retains remote playback volume.</remarks>
     public Task<RealtimeMediaStream> CreateLocalCameraStreamAsync(

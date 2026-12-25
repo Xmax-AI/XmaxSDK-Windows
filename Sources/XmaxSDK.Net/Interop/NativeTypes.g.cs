@@ -352,12 +352,27 @@ internal unsafe struct xmax_error_info
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 8)]
+internal unsafe struct xmax_realtime_timing
+{
+    public double @session_ms;
+    public double @rtc_initialization_ms;
+    public double @local_stream_preparation_ms;
+    public double @rtc_join_ms;
+    public double @publish_ms;
+    public double @start_signal_submission_ms;
+    public double @remote_stream_wait_ms;
+    public double @first_frame_ms;
+    public double @total_ms;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 8)]
 internal unsafe struct xmax_event_info
 {
     public uint @struct_size;
     public xmax_event @event;
     public int @reason;
     public xmax_error_info @error;
+    public xmax_realtime_timing @timing;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 8)]

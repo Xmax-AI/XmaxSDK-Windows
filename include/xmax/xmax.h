@@ -283,7 +283,7 @@ typedef enum xmax_event_type {
     XMAX_EVENT_STATISTICS = 3,
 
     /**
-     * Startup timing for session creation, room join, publication, and first result.
+     * Generation startup progress or completion. Poll xmax_event_info for all eight stages.
      */
     XMAX_EVENT_TIMING = 4,
 
@@ -828,19 +828,19 @@ typedef struct xmax_event {
     double rtc_join_ms;
 
     /**
-     * The first actual local publication duration, in milliseconds.
+     * The time spent publishing the prepared local tracks, in milliseconds.
      */
     double publish_ms;
 
     /**
-     * The duration from generation start to its first result frame, in milliseconds.
+     * The time from remote video subscription to a displayable result, in milliseconds.
      */
     double first_frame_ms;
 
     /**
-     * The duration from this generation startup request to its committed first result, in milliseconds.
-     * Existing-connection idle time and camera preparation are excluded. Failure timing reports elapsed
-     * startup time with a negative code and leaves unfinished stages at -1.
+     * The elapsed time from generation startup to result readiness or failure, in milliseconds.
+     * Local preview and idle time before the request are excluded. A negative value marks an
+     * intermediate snapshot. A negative event code reports failure and includes time in the failed stage.
      */
     double total_ms;
 
@@ -1767,6 +1767,60 @@ typedef struct xmax_error_info {
 } xmax_error_info;
 
 /**
+ * A generation startup snapshot in milliseconds. Negative values mark unmeasured stages.
+ * Session creation and RTC initialization can overlap. Total time counts the overlap once.
+ * Each stage is measured once. Preview creation and idle time before generation are excluded.
+ */
+typedef struct xmax_realtime_timing {
+
+    /**
+     * The server session creation duration.
+     */
+    double session_ms;
+
+    /**
+     * The RTC adapter and engine initialization time, in milliseconds.
+     */
+    double rtc_initialization_ms;
+
+    /**
+     * The local media, encoding and generation preparation time, in milliseconds.
+     */
+    double local_stream_preparation_ms;
+
+    /**
+     * The time waiting for the RTC provider to confirm room entry.
+     */
+    double rtc_join_ms;
+
+    /**
+     * The time publishing local media and enabling input delivery.
+     */
+    double publish_ms;
+
+    /**
+     * The time spent submitting the start command through its first successful send, in milliseconds.
+     */
+    double start_signal_submission_ms;
+
+    /**
+     * The time from command submission to remote video subscription, in milliseconds.
+     */
+    double remote_stream_wait_ms;
+
+    /**
+     * The time from subscription to the first displayable result.
+     */
+    double first_frame_ms;
+
+    /**
+     * The elapsed startup time through media readiness or failure, negative while in progress.
+     */
+    double total_ms;
+
+} xmax_realtime_timing;
+
+/**
  * An event with state reason and error details, consuming the legacy event queue.
  */
 typedef struct xmax_event_info {
@@ -1790,6 +1844,11 @@ typedef struct xmax_event_info {
      * The associated state error or error-event details.
      */
     xmax_error_info error;
+
+    /**
+     * The complete stage snapshot for XMAX_EVENT_TIMING, including intermediate updates.
+     */
+    xmax_realtime_timing timing;
 
 } xmax_event_info;
 
@@ -3855,7 +3914,10 @@ typedef struct xmax_camera_stream_options {
     int32_t microphone;
     /** Recording endpoint ID required only for device selection. */
     const char* microphone_device_id;
-    /** Finite non-negative extra camera warmup at connection time, before publication. */
+    /**
+     * Finite, non-negative camera warmup in milliseconds from the start of each connection.
+     * Room entry can proceed during warmup. Local audio and video frames wait until it ends.
+     */
     double warmup_ms;
     /** Optional encoder overrides; set struct_size to zero for defaults. */
     xmax_encoding_config encoding;

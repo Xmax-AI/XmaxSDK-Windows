@@ -39,7 +39,6 @@ void RoomController::bind(std::shared_ptr<RtcManaging> rtc) {
 
 void RoomController::join(
     const RtcSessionConnection& value,
-    VideoEncodingConfiguration encoding,
     bool publish_audio,
     RtcEventListener callbacks,
     const Cancel& cancel
@@ -82,7 +81,6 @@ void RoomController::join(
     try {
         rtc_->join_room(
             value,
-            encoding,
             publish_audio,
             std::move(callbacks),
             cancel

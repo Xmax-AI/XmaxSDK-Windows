@@ -69,6 +69,40 @@ static void scoped_cancellation_and_admission() {
     CHECK(f.lifecycle.snapshot().event.state == XMAX_IDLE);
 }
 
+static void expired_generation_rolls_back_before_return() {
+    Fixture f;
+    const auto requested_at = Clock::now() - 31s;
+    expect_error(XMAX_TIMEOUT, [&] {
+        f.lifecycle.run(Kind::Generation, [&](const Lifecycle::Token& token) {
+            token.failure_scope(Scope::Connection);
+            token.begin_generation(requested_at);
+            CHECK(token.deadline() == requested_at + 30s);
+            CHECK(!token.cancellation()());
+            f.lifecycle.complete({XMAX_GENERATING, "session", "late"}, token);
+        });
+    });
+    CHECK(f.released == std::vector<Scope>{Scope::Connection});
+    CHECK(f.lifecycle.snapshot().event.state == XMAX_READY);
+    CHECK(f.lifecycle.snapshot().error.code == XMAX_TIMEOUT);
+    f.lifecycle.run(Kind::Connection, [](const auto& token) {
+        CHECK(token.deadline() == Clock::time_point::max());
+    });
+}
+
+static void late_startup_errors_preserve_cancellation() {
+    for (const auto code : {XMAX_RTC_ERROR, XMAX_CANCELLED}) {
+        Fixture f;
+        expect_error(code == XMAX_CANCELLED ? XMAX_CANCELLED : XMAX_TIMEOUT, [&] {
+            f.lifecycle.run(Kind::Generation, [&](const Lifecycle::Token& token) {
+                token.failure_scope(Scope::Connection);
+                token.begin_generation(Clock::now() - 31s);
+                throw Error(code, "Late initialization failure");
+            });
+        });
+        CHECK(f.released == std::vector<Scope>{Scope::Connection});
+    }
+}
+
 static void replacement_keeps_connection() {
     Fixture f;
     std::atomic<bool> entered{false};
@@ -272,6 +306,8 @@ static void failed_generation_cleanup_retains_connection() {
 
 int main() {
     try {
+        expired_generation_rolls_back_before_return();
+        late_startup_errors_preserve_cancellation();
         completion_is_staged_and_cancel_safe();
         failed_generation_cleanup_retains_connection();
         scoped_cancellation_and_admission();

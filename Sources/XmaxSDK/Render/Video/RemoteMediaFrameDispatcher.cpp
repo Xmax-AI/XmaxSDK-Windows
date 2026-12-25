@@ -244,6 +244,11 @@ void RemoteMediaFrameDispatcher::rebind(uint64_t token, uint64_t stream) {
 void RemoteMediaFrameDispatcher::bind(uint64_t token) { rebind(token, ++next_stream_id); }
 void RemoteMediaFrameDispatcher::unbind(uint64_t token) { rebind(token, 0); }
 
+void RemoteMediaFrameDispatcher::reset_first_frame() {
+    std::lock_guard lock(ingress_);
+    received_ = false;
+}
+
 void RemoteMediaFrameDispatcher::wait_ready(uint64_t token, Clock::time_point deadline, const Cancel& cancel) {
     std::unique_lock lock(ingress_);
     for (;;) {
@@ -273,25 +278,31 @@ void RemoteMediaFrameDispatcher::audio(AudioFrame frame, uint64_t token) {
     player_.submit(packet);
 }
 
-void RemoteMediaFrameDispatcher::video(std::shared_ptr<Frame> frame, uint64_t token) {
+void RemoteMediaFrameDispatcher::video(
+    std::shared_ptr<Frame> frame,
+    uint64_t token
+) {
+    if (frame && !frame->generation_confirmed)
+        return;
+
     std::lock_guard lock(ingress_);
-    if (!stream_ || token != token_) return;
+    if (!stream_ || token != token_)
+        return;
     if (!frame || frame->timestamp_us < 0) {
-        std::lock_guard lock(immediate_->queue->gate);
+        std::lock_guard queue_lock(immediate_->queue->gate);
         immediate_->queue->gap[1] = true;
         return;
     }
+
     auto packet = std::make_shared<RemoteMediaFrame>();
     packet->type = XMAX_MEDIA_VIDEO;
     packet->stream_id = stream_;
     packet->discontinuous = false;
     packet->presentation_time = {frame->timestamp_us, 1000000};
-    const bool confirmed = frame->generation_confirmed;
     packet->video = std::move(frame);
     immediate_->push(packet);
     player_.submit(packet);
-    // Keep media delivery independent of the first frame that confirms the active task.
-    if (confirmed && !std::exchange(received_, true))
+    if (!std::exchange(received_, true))
         ready_.notify_all();
 }
 } // namespace xmax::detail

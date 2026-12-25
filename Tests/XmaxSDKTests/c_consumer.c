@@ -29,6 +29,7 @@ typedef char original_client_layout[sizeof(xmax_client_config) == 32 ? 1 : -1];
 typedef char original_frame_layout[sizeof(xmax_video_frame) == 96 ? 1 : -1];
 typedef char original_context_layout[sizeof(xmax_generation_context) == 32 ? 1 : -1];
 typedef char original_event_layout[sizeof(xmax_event) == 856 ? 1 : -1];
+typedef char original_event_info_prefix[offsetof(xmax_event_info, timing) == 1912 ? 1 : -1];
 typedef char original_realtime_config_layout[sizeof(xmax_realtime_config) == 16 ? 1 : -1];
 typedef char media_time_layout[sizeof(xmax_media_time) == 16 ? 1 : -1];
 typedef char audio_frame_layout[sizeof(xmax_audio_frame) == 32 ? 1 : -1];
@@ -205,6 +206,15 @@ int main(void) {
     CHECK(log_record.timestamp_us > 0 && log_record.message[0] && log_record.category[0]);
     CHECK(xmax_logger_configure(XMAX_LOG_NONE, XMAX_LOG_ENGLISH) == XMAX_OK);
     CHECK(xmax_logger_poll(&log_record) == XMAX_NO_EVENT);
+    /* Older v2 clients must not receive writes past their original event buffer. */
+    xmax_event_info legacy = {0};
+    legacy.struct_size = (uint32_t)offsetof(xmax_event_info, timing);
+    legacy.timing.total_ms = 1234;
+    CHECK(xmax_realtime_get_state_info(realtime, &legacy) == XMAX_OK);
+    CHECK(legacy.event.state == XMAX_READY && legacy.timing.total_ms == 1234);
+    CHECK(legacy.struct_size == offsetof(xmax_event_info, timing));
+    legacy.struct_size--;
+    CHECK(xmax_realtime_poll_event_info(realtime, &legacy) == XMAX_INVALID_ARGUMENT);
     xmax_event e = {0};
     e.struct_size = sizeof(e);
     CHECK(xmax_realtime_get_state(realtime, &e) == XMAX_OK && e.state == XMAX_READY);

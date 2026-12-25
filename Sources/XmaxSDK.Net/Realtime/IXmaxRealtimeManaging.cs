@@ -155,7 +155,10 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
     /// <remarks>The listener runs on the sending worker immediately before the native HTTP send call.
     /// Return promptly and dispatch UI or blocking work separately. Full close clears the listener.</remarks>
     Task SetHeartbeatListenerAsync(Action<string>? listener);
-    /// <summary>Registers a generation startup timing listener, or clears it when null.</summary>
+    /// <summary>Observes each generation startup stage and its final elapsed time.</summary>
+    /// <param name="listener">Receives the latest snapshot on registration and after each stage.
+    /// Pass null to unregister.</param>
+    /// <remarks>Connecting separately and updating an active task do not start a new timeline.</remarks>
     Task SetLaunchTimingListenerAsync(Action<RealtimeLaunchTiming>? listener);
     /// <summary>Registers the uplink video statistics listener, for future snapshots, including unavailable measurements.</summary>
     Task SetUplinkVideoStatisticsListenerAsync(Action<UplinkVideoStatistics?>? listener);

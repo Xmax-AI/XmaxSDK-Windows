@@ -20,10 +20,12 @@ namespace xmax::detail {
  * Starts the serial worker with an asynchronous failure receiver.
  *
  * @param[in] failure The handler for unexpected asynchronous exceptions.
+ * @param[in] operation_failure Receives the final operation error before resource cleanup.
  */
 XmaxRealtimeLifecycleManager::XmaxRealtimeLifecycleManager(
-    std::function<void(Error)> failure
-) : failure_(std::move(failure)) {
+    std::function<void(Error)> failure,
+    std::function<void(const Error&)> operation_failure
+) : failure_(std::move(failure)), operation_failure_(std::move(operation_failure)) {
     snapshot_.struct_size = sizeof(snapshot_);
     snapshot_.event.struct_size = sizeof(snapshot_.event);
     snapshot_.event.type = XMAX_EVENT_STATE;
@@ -60,11 +62,26 @@ void XmaxRealtimeLifecycleManager::configure(
 }
 
 /**
-     * Rejects results from an operation that was terminated or replaced.
-     */
+ * Applies the same deadline to successful and failed synchronous calls.
+ */
+std::optional<Error> XmaxRealtimeLifecycleManager::Lease::startup_timeout() const {
+    if (deadline == Clock::time_point::max() || Clock::now() < deadline)
+        return std::nullopt;
+    return Error(
+        XMAX_TIMEOUT,
+        "Realtime generation start timed out"
+    );
+}
+
+/**
+ * Rejects results from a terminated, replaced, or expired operation.
+ */
 void XmaxRealtimeLifecycleManager::Token::ensure_current() const {
-    if (is_current())
+    if (is_current()) {
+        if (const auto timeout = lease_->startup_timeout())
+            throw *timeout;
         return;
+    }
     std::lock_guard<std::mutex> lock(lease_->error_mutex);
     if (lease_->terminal_error)
         throw *lease_->terminal_error;
@@ -75,8 +92,26 @@ void XmaxRealtimeLifecycleManager::Token::ensure_current() const {
 }
 
 /**
-     * Returns whether this operation can still commit results.
-     */
+ * Sets the shared startup deadline on the lifecycle worker.
+ *
+ * @param[in] requested_at The start of the new generation request.
+ */
+void XmaxRealtimeLifecycleManager::Token::begin_generation(
+    Clock::time_point requested_at
+) const {
+    lease_->deadline = requested_at + std::chrono::seconds(30);
+}
+
+/**
+ * Returns the absolute limit shared by all startup waits.
+ */
+Clock::time_point XmaxRealtimeLifecycleManager::Token::deadline() const {
+    return lease_->deadline;
+}
+
+/**
+ * Returns whether this operation still owns its lease, independently of timeouts.
+ */
 bool XmaxRealtimeLifecycleManager::Token::is_current() const {
     return lease_->valid.load();
 }
@@ -156,7 +191,13 @@ void XmaxRealtimeLifecycleManager::run(
                 std::lock_guard<std::mutex> lock(lease->error_mutex);
                 if (lease->terminal_error)
                     error = *lease->terminal_error;
+                else if (token.is_current() && error.code != XMAX_CANCELLED && error.code != XMAX_TIMEOUT) {
+                    if (const auto timeout = lease->startup_timeout())
+                        error = *timeout;
+                }
             }
+            if (operation_failure_)
+                operation_failure_(error);
             handle_failure(
                 lease,
                 error
@@ -784,11 +825,13 @@ Cancel XmaxRealtimeLifecycleManager::cancellation(
  * @param[in] event The event to deliver.
  * @param[in] reason The state-transition reason.
  * @param[in] error Optional associated failure information.
+ * @param[in] timing The stage snapshot for a timing event.
  */
 void XmaxRealtimeLifecycleManager::emit(
     xmax_event event,
     xmax_realtime_reason reason,
-    const Error* error
+    const Error* error,
+    const xmax_realtime_timing* timing
 ) {
     RtcStatsLogger::event(event);
 
@@ -852,6 +895,8 @@ void XmaxRealtimeLifecycleManager::emit(
             length
         );
     }
+    if (timing)
+        info.timing = *timing;
     events_.push_back(info);
 }
 

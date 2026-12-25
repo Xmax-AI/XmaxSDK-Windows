@@ -66,7 +66,23 @@ class RemoteMediaFrameDispatcher {
     void bind(uint64_t token);
     void unbind(uint64_t token);
     void audio(AudioFrame frame, uint64_t token);
-    void video(std::shared_ptr<Frame> frame, uint64_t token);
+
+    /**
+     * Starts callback delivery and playback with the first confirmed result of the bound task.
+     *
+     * @param[in] frame The processed video frame, or null to signal a gap.
+     * @param[in] token The connection revision that produced the frame.
+     */
+    void video(
+        std::shared_ptr<Frame> frame,
+        uint64_t token
+    );
+
+    /**
+     * Requires a new confirmed result before the next task can report readiness.
+     */
+    void reset_first_frame();
+
     void wait_ready(uint64_t token, Clock::time_point deadline, const Cancel& cancel);
     RealtimeMediaPlayer& player() { return player_; }
 

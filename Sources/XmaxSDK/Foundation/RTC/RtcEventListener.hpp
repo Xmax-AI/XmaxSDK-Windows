@@ -11,6 +11,7 @@
 #pragma once
 #include "Foundation/Media/VideoFrame.hpp"
 #include "Foundation/Media/AudioFrame.hpp"
+#include "Foundation/RTC/RtcRemoteVideoTiming.hpp"
 #include "Foundation/RTC/RtcVideoFrameSequence.hpp"
 
 namespace xmax::detail {
@@ -44,6 +45,16 @@ struct RtcEventListener {
      * The native RTC failure callback, invoked on a native RTC thread.
      */
     std::function<void(Error)> failure;
+
+    /**
+     * Starts local publication timing once the provider has confirmed room entry.
+     */
+    std::function<void()> publishing;
+
+    /**
+     * The connection's performance measurements shared with the lifecycle thread.
+     */
+    std::shared_ptr<RtcRemoteVideoTiming> remote_timing;
 
     /**
      * The first-actual-publication notification, distinct from successful frame submission.

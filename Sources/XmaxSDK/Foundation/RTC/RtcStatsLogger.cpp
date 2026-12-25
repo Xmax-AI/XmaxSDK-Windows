@@ -26,16 +26,6 @@ std::string metric(
     return value < 0 ? "—" : std::to_string(value) + unit;
 }
 
-/**
- * Formats a millisecond duration, using a dash for an unavailable negative value.
- *
- * @param[in] value The duration in milliseconds; negative means unavailable.
- */
-std::string milliseconds(
-    double value
-) {
-    return value < 0 ? "—" : std::to_string(value) + " ms";
-}
 } // namespace
 
 /**
@@ -188,41 +178,6 @@ void RtcStatsLogger::event(
                        std::to_string(e.height) + " @ " + metric(e.fps, " fps");
             },
             XMAX_LOG_PERFORMANCE
-        );
-    } else if (e.type == XMAX_EVENT_TIMING) {
-        XmaxLogger::write(
-            LogCategory::Realtime,
-            XMAX_LOG_INFO,
-            [&](auto language) {
-                return XmaxLogger::localized(
-                           language,
-                           e.code < 0 ? "实时启动失败耗时 (Realtime Launch Failure Timing)" : "实时启动耗时 (Realtime Launch Timing)",
-                           e.code < 0 ? "Realtime Launch Failure Timing" : "Realtime Launch Timing"
-                       ) +
-                       "\n├─ " + XmaxLogger::localized(language, "创建会话：", "Create session: ") +
-                       milliseconds(e.session_ms) + "\n├─ " +
-                       XmaxLogger::localized(
-                           language,
-                           "RTC 入房：",
-                           "RTC join: "
-                       ) +
-                       milliseconds(e.rtc_join_ms) +
-                       "\n├─ " + XmaxLogger::localized(language, "本地推流：", "Publish local stream: ") +
-                       milliseconds(e.publish_ms) + "\n├─ " +
-                       XmaxLogger::localized(
-                           language,
-                           "首帧：",
-                           "First frame: "
-                       ) +
-                       milliseconds(e.first_frame_ms) + "\n└─ " +
-                       XmaxLogger::localized(
-                           language,
-                           "总启动耗时：",
-                           "Total startup: "
-                       ) +
-                       milliseconds(e.total_ms) +
-                       (e.code < 0 ? "\n└─ " + XmaxLogger::redact(e.message) : "");
-            }
         );
     }
 }

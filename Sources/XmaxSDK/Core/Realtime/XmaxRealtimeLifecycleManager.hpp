@@ -107,6 +107,11 @@ class XmaxRealtimeLifecycleManager {
         std::optional<TerminationScope> failure_scope;
 
         /**
+         * The worker's deadline for a new generation, unbounded for other operations.
+         */
+        Clock::time_point deadline = Clock::time_point::max();
+
+        /**
          * The final state held until this operation releases foreground admission.
          */
         std::optional<RealtimeState> completion_state;
@@ -123,6 +128,11 @@ class XmaxRealtimeLifecycleManager {
             OperationKind value
         ) : kind(value), effective_kind(value) {
         }
+
+        /**
+         * Returns the startup timeout when a blocking operation finishes past its deadline.
+         */
+        std::optional<Error> startup_timeout() const;
     };
 
   public:
@@ -135,12 +145,26 @@ class XmaxRealtimeLifecycleManager {
       public:
 
         /**
-         * Rejects results from an operation that was terminated or replaced.
+         * Rejects results from a terminated, replaced, or expired operation.
          */
         void ensure_current() const;
 
         /**
-         * Returns whether this operation can still commit results.
+         * Sets the shared startup deadline on the lifecycle worker.
+         *
+         * @param[in] requested_at The same monotonic start time used for generation timing.
+         */
+        void begin_generation(
+            Clock::time_point requested_at
+        ) const;
+
+        /**
+         * Returns the worker's startup deadline, or the maximum time point for an unbounded operation.
+         */
+        Clock::time_point deadline() const;
+
+        /**
+         * Returns whether this operation still owns its lease, independently of timeouts.
          */
         bool is_current() const;
 
@@ -214,9 +238,11 @@ class XmaxRealtimeLifecycleManager {
      * Starts the serial worker with an asynchronous failure receiver.
      *
      * @param[in] failure The handler for unexpected asynchronous exceptions.
+     * @param[in] operation_failure Receives the final operation error before resource cleanup.
      */
     explicit XmaxRealtimeLifecycleManager(
-        std::function<void(Error)> failure = {}
+        std::function<void(Error)> failure = {},
+        std::function<void(const Error&)> operation_failure = {}
     );
 
     /**
@@ -378,11 +404,13 @@ class XmaxRealtimeLifecycleManager {
      * @param[in] event The event to deliver.
      * @param[in] reason The state-transition reason.
      * @param[in] error Optional associated failure information.
+     * @param[in] timing Optional generation startup snapshot copied into the event queue.
      */
     void emit(
         xmax_event event,
         xmax_realtime_reason reason = XMAX_REASON_NORMAL,
-        const Error* error = nullptr
+        const Error* error = nullptr,
+        const xmax_realtime_timing* timing = nullptr
     );
 
     /**
@@ -455,10 +483,15 @@ class XmaxRealtimeLifecycleManager {
         }
     };
 
-        /**
+    /**
      * The fallback receiver for unexpected asynchronous failures.
      */
     std::function<void(Error)> failure_;
+
+    /**
+     * The observer for foreground failures after cancellation and terminal errors are resolved.
+     */
+    std::function<void(const Error&)> operation_failure_;
 
     /**
      * The shared error manager installed before resource operations begin.

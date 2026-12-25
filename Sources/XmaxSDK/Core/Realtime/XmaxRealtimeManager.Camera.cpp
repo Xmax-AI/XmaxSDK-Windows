@@ -265,10 +265,13 @@ void XmaxRealtimeManager::switch_camera(
                     ));
                 }
                 token.ensure_current();
-                timing_.begin();
+                const auto requested_at = Clock::now();
+                token.begin_generation(requested_at);
+                timing_.begin(requested_at);
                 generate_impl(
                     *generation_.context,
-                    cancel
+                    cancel,
+                    token
                 );
             }
 
@@ -276,10 +279,8 @@ void XmaxRealtimeManager::switch_camera(
                 state,
                 token,
                 [this, generating] {
-                    if (generating) {
+                    if (generating)
                         timing_.finish();
-                        emit_timing(timing_.snapshot());
-                    }
                 }
             );
         }

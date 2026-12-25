@@ -276,40 +276,61 @@ static void selection_and_validation() {
     invalid([](auto& o) { o.device_id = ""; });
 }
 
-static void warmup_before_publication_and_cancellation() {
-    Fixture f; auto options = f.options(); options.warmup_ms = 180;
+static void camera_warmup_before_frame_delivery() {
+    Fixture f;
+    auto options = f.options();
+    options.warmup_ms = 180;
     CHECK(xmax_realtime_create_local_camera_stream_with_options(f.handle.get(), &options) == XMAX_OK);
-    const auto start = Clock::now(); f.handle->session->connect(false);
+    const auto start = Clock::now();
+    f.handle->session->connect(false);
     CHECK(Clock::now() - start >= 170ms && f.rtc->joins == 1 && f.rtc->remote_volume == 0);
+    auto frame = f.camera->source;
+    frame.timestamp_us = 50000;
+    f.camera->callbacks.frame(std::move(frame));
+    CHECK(f.rtc->pushes == 1);
+
     f.handle->session->disconnect(false);
     f.handle->session->volume(.8f);
-    const auto reconnect = Clock::now(); f.handle->session->connect(false);
+    const auto reconnect = Clock::now();
+    f.handle->session->connect(false);
     CHECK(Clock::now() - reconnect >= 170ms && f.handle->session->volume() == .8f && f.rtc->remote_volume == 0);
-    Fixture cancelled; options.warmup_ms = 10000;
-    CHECK(xmax_realtime_create_local_camera_stream_with_options(cancelled.handle.get(), &options) == XMAX_OK);
+}
+
+static void cancel_camera_warmup_after_room_entry() {
+    Fixture f;
+    auto options = f.options();
+    options.warmup_ms = 10000;
+    CHECK(xmax_realtime_create_local_camera_stream_with_options(f.handle.get(), &options) == XMAX_OK);
     auto pending = std::async(std::launch::async, [&] {
-        expect_error(XMAX_CANCELLED, [&] { cancelled.handle->session->connect(false); });
+        expect_error(XMAX_CANCELLED, [&] { f.handle->session->connect(false); });
     });
-    const auto entered = Clock::now() + 2s;
-    for (;;) {
-        {
-            std::lock_guard<std::mutex> lock(cancelled.http->mutex);
-            if (!cancelled.http->calls.empty()) break;
-        }
-        CHECK(Clock::now() < entered);
+
+    const auto limit = Clock::now() + 2s;
+    while (!f.rtc->joined && Clock::now() < limit)
         std::this_thread::sleep_for(1ms);
-    }
-    const auto stop = Clock::now(); cancelled.handle->session->disconnect(false);
-    CHECK(pending.wait_for(2s) == std::future_status::ready); pending.get();
-    CHECK(Clock::now() - stop < 2s && cancelled.rtc->joins == 0);
-    CHECK(cancelled.handle->session->state_snapshot().state == XMAX_READY);
+    const bool joined = f.rtc->joined;
+    const auto waiting = pending.wait_for(20ms);
+    auto frame = f.camera->source;
+    frame.timestamp_us = 50000;
+    f.camera->callbacks.frame(std::move(frame));
+
+    const auto stop = Clock::now();
+    f.handle->session->disconnect(false);
+    CHECK(pending.wait_for(2s) == std::future_status::ready);
+    pending.get();
+    CHECK(Clock::now() - stop < 2s);
+    CHECK(joined && waiting == std::future_status::timeout);
+    CHECK(f.rtc->pushes == 0 && f.rtc->leaves == 1);
+    CHECK(f.http->count("DELETE /session/session-1") == 1);
+    CHECK(f.handle->session->state_snapshot().state == XMAX_READY);
 }
 
 int main() {
     try {
         orientation_retry_matches_web(); rotated_capture_geometry(); camera_rate_limit_preserves_nominal_rate_with_jitter();
         model_camera_ratios(); flash_camera_defaults_to_landscape(); creation_defaults_and_retained_settings(); selection_and_validation();
-        warmup_before_publication_and_cancellation();
+        camera_warmup_before_frame_delivery();
+        cancel_camera_warmup_after_room_entry();
         std::cout << "Camera creation alignment tests passed\n";
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

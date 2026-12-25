@@ -75,11 +75,21 @@ internal sealed partial class XmaxRealtime
     private sealed record StateRegistration(
         Action<RealtimeState>? Listener, SynchronizationContext? Context, TaskCompletionSource Ready);
 
-    /// <summary>Registers a generation startup timing listener, or clears it when null.</summary>
+    /// <summary>Observes each generation startup stage and its final elapsed time.</summary>
+    /// <param name="listener">Receives the latest snapshot on registration and after each stage.
+    /// Pass null to unregister.</param>
+    /// <remarks>Connecting separately and updating an active task do not start a new timeline.</remarks>
     public Task SetLaunchTimingListenerAsync(Action<RealtimeLaunchTiming>? listener)
     {
-        timingListener.Set(listener, NotifyCallbackFault, callbackContext: CallbackContext);
-        return Task.CompletedTask;
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        timingListener.Set(
+            listener,
+            NotifyCallbackFault,
+            replay: true,
+            callbackContext: CallbackContext,
+            replayCompletion: ready
+        );
+        return ready.Task;
     }
 
     /// <summary>Registers the uplink video statistics listener, for future snapshots, including unavailable measurements.</summary>
@@ -135,14 +145,8 @@ internal sealed partial class XmaxRealtime
                     ));
                 }
                 break;
-            case RealtimeEventType.Timing:
-                timingListener.Publish(new(
-                    AvailableMilliseconds(item.SessionMilliseconds),
-                    AvailableMilliseconds(item.JoinMilliseconds),
-                    AvailableMilliseconds(item.PublishMilliseconds),
-                    AvailableMilliseconds(item.FirstFrameMilliseconds),
-                    AvailableMilliseconds(item.TotalMilliseconds)
-                ));
+            case RealtimeEventType.Timing when item.Timing is { } timing:
+                timingListener.Publish(timing);
                 break;
             case RealtimeEventType.NetworkQuality:
                 networkListener.Publish(new(
@@ -196,6 +200,4 @@ internal sealed partial class XmaxRealtime
 
     private static RealtimeNetworkQualityLevel DecodeNetworkQuality(int value) =>
         value is >= 0 and <= 6 ? (RealtimeNetworkQualityLevel)value : RealtimeNetworkQualityLevel.Unknown;
-
-    private static double? AvailableMilliseconds(double value) => value >= 0 ? value : null;
 }

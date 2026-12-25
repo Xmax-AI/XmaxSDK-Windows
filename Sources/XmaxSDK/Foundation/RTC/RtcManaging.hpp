@@ -34,10 +34,22 @@ class RtcManaging {
     virtual ~RtcManaging() = default;
 
     /**
-     * Initializes native RTC with encoding, audio policy, and callbacks, then waits for room join.
+     * Initializes the engine, external inputs and encoder without joining a room.
+     *
+     * @param[in] app_id The provider application ID.
+     * @param[in] encoding The initial uplink video settings.
+     * @param[in] publish_audio Whether to prepare a custom PCM track for publication.
+     */
+    virtual void initialize_engine(
+        const std::string& app_id,
+        VideoEncodingConfiguration encoding,
+        bool publish_audio
+    ) = 0;
+
+    /**
+     * Binds callbacks and credentials, then waits for room entry and starts publication.
      *
      * @param[in] connection The current RTC room connection information.
-     * @param[in] encoding The resolved encoding dimensions, frame rate, bitrate, and degradation policy.
      * @param[in] publish_audio Whether to publish a custom PCM track on join.
      * @param[in] callbacks Callbacks for result frames, RTC events, failures, and first publication; drained
      * before leave returns.
@@ -45,7 +57,6 @@ class RtcManaging {
      */
     virtual void join_room(
         const RtcRoomJoinConfiguration& connection,
-        VideoEncodingConfiguration encoding,
         bool publish_audio,
         RtcEventListener callbacks,
         const Cancel& cancel
@@ -84,6 +95,9 @@ class RtcManaging {
     /**
      * Publishes owned input pixels; may be called on a media thread.
      *
+     * A synchronous XMAX_RTC_ERROR rejects one frame. Terminal transport failures use the room
+     * failure callback. Only accepted frames may trigger a submitted-frame notification.
+     *
      * @param[in] frame The frame or borrowed view to deliver; its pixels must remain valid until this
      * synchronous call returns.
      */
@@ -93,6 +107,9 @@ class RtcManaging {
 
     /**
      * Publishes a 10 ms PCM packet without local playback.
+     *
+     * A synchronous XMAX_RTC_ERROR rejects one packet. Terminal transport failures use the room
+     * failure callback.
      *
      * @param[in] frame The 480 mono PCM16 samples and shared source timestamp.
      */

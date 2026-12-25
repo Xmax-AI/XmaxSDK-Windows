@@ -46,9 +46,33 @@ class StreamController {
     ~StreamController();
 
     /**
+     * Resolves the initial uplink settings from the local format and saved quality levels.
+     *
+     * @param[in] provider The transport whose encoding policy applies to the input.
+     * @param[in] format The baseline input dimensions and frame rate.
+     * @param[in] generation_format The generation canvas, or zero to use the input format.
+     */
+    VideoEncodingConfiguration prepare(
+        RtcProvider provider,
+        xmax_video_format format,
+        xmax_video_format generation_format = {}
+    );
+
+    /**
      * Creates the native RTC adapter before allocating a server session.
      */
     void allocate();
+
+    /**
+     * Initializes the allocated provider's engine while room credentials are pending.
+     *
+     * @param[in] encoding The resolved uplink video settings.
+     * @param[in] publish_audio Whether to prepare a custom audio track.
+     */
+    void initialize_engine(
+        VideoEncodingConfiguration encoding,
+        bool publish_audio
+    );
 
     /** Binds token renewal to one transport without extending its lifetime across reconnects. */
     std::function<void(const RtcRoomJoinConfiguration&)> credential_updater() const {
@@ -59,24 +83,18 @@ class StreamController {
     }
 
     /**
-     * Joins the room with input encoding, audio policy, and lifecycle-protected callbacks.
+     * Joins the assigned room using the prepared engine and tracks.
      *
-     * @param[in] connection The current RTC room connection information.
-     * @param[in] format The requested pixel dimensions and frame rate, subject to the interface's format
-     * limits.
-     * @param[in] publish_audio Whether to publish a custom PCM track on join.
-     * @param[in] callbacks Callbacks for result frames, RTC events, failures, and first publication; drained
-     * before stop returns.
-     * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
-     * @param[in] generation_format The generation canvas; zero dimensions select the input format.
+     * @param[in] connection The server-issued RTC credentials and remote identity.
+     * @param[in] publish_audio Whether to publish the custom audio track.
+     * @param[in] callbacks The room callbacks drained before stop returns.
+     * @param[in] cancel The cooperative cancellation predicate.
      */
     void join(
         const RtcSessionConnection& connection,
-        xmax_video_format format,
         bool publish_audio,
         RtcEventListener callbacks,
-        const Cancel& cancel,
-        xmax_video_format generation_format = {}
+        const Cancel& cancel
     );
 
     /**
@@ -151,7 +169,7 @@ class StreamController {
     void stop() noexcept;
 
     /**
-     * Publishes a frame using a thread-safe snapshot of the active RTC adapter.
+     * Publishes a frame without retrying a rejected frame or failing the capture source.
      *
      * @param[in] frame The frame or borrowed view to deliver; its pixels must remain valid until this
      * synchronous call returns.
@@ -160,23 +178,23 @@ class StreamController {
         const Frame& frame
     );
 
-    /** Changes custom PCM publication without changing the active media source. */
-    void audio_publication(bool enabled) {
-        if (room_.joined())
-            rtc_->publish_local_audio(enabled);
-    }
+    /**
+     * Changes custom PCM publication without changing the active media source.
+     *
+     * @param[in] enabled Whether the active room should receive microphone packets.
+     */
+    void audio_publication(
+        bool enabled
+    );
 
     /**
-     * Publishes local PCM through the active room snapshot.
+     * Publishes local PCM without propagating transient RTC rejections to the capture thread.
      *
      * @param[in] frame The 10 ms PCM packet on the source video timeline.
      */
     void push_audio(
         const ExternalAudioPacket& frame
-    ) {
-        if (auto rtc = std::atomic_load(&media_rtc_))
-            rtc->push_external_audio_frame(frame);
-    }
+    );
 
     /**
      * Stops generation while retaining the RTC connection.
@@ -319,8 +337,15 @@ class StreamController {
     /** Shared transport for the active connection, accessed on the lifecycle thread. */
     std::shared_ptr<RtcManaging> rtc_;
 
-    /** Published only while input delivery is enabled. */
-    std::shared_ptr<RtcManaging> media_rtc_;
+    /**
+     * Keeps independent audio and video rejection histories for a single RTC connection.
+     */
+    struct Publication;
+
+    /**
+     * The active publication snapshot, replaced atomically when joining or leaving a room.
+     */
+    std::shared_ptr<Publication> publication_;
 
     /** Session signaling and room membership. */
     RoomController room_;

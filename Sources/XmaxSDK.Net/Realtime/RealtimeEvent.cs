@@ -32,11 +32,7 @@ namespace Xmax.SDK;
 /// <param name="PacketLossPercent">The statistics video packet-loss percentage.</param>
 /// <param name="Quality">The network-quality rating for statistics, or the selected quality level for quality-change events.</param>
 /// <param name="EndToEndMilliseconds">The RTC end-to-end latency estimate, in milliseconds.</param>
-/// <param name="SessionMilliseconds">The server-session creation duration, in milliseconds.</param>
-/// <param name="JoinMilliseconds">The RTC room-join duration, in milliseconds.</param>
-/// <param name="PublishMilliseconds">The time until the first actual local stream publication, in milliseconds.</param>
-/// <param name="FirstFrameMilliseconds">The time from generation start to its first result frame, in milliseconds.</param>
-/// <param name="TotalMilliseconds">The startup request duration through the committed first result, excluding camera preparation and existing-connection idle time.</param>
+/// <param name="Timing">The cumulative stage snapshot for a generation timing event.</param>
 /// <remarks>
 /// Unavailable metrics and unfinished timing stages are -1. A negative Code on timing events reports failed startup with elapsed time.
 /// Used by the controller to route native snapshots to typed observations.
@@ -59,11 +55,7 @@ internal sealed record RealtimeEvent(
     int PacketLossPercent,
     int Quality,
     int EndToEndMilliseconds,
-    double SessionMilliseconds,
-    double JoinMilliseconds,
-    double PublishMilliseconds,
-    double FirstFrameMilliseconds,
-    double TotalMilliseconds
+    RealtimeLaunchTiming? Timing
 )
 {
     internal static unsafe RealtimeEvent From(xmax_event_info info)
@@ -74,7 +66,29 @@ internal sealed record RealtimeEvent(
                 ? NativeError.Text(info.error.message) : NativeError.Text(e.message),
             NativeError.Text(e.session_id), NativeError.Text(e.task_id),
             info.reason, info.error.api_code, info.error.http_status, e.direction, e.width, e.height, e.fps,
-            e.bitrate_kbps, e.packet_loss_percent, e.quality, e.e2e_ms, e.session_ms, e.rtc_join_ms,
-            e.publish_ms, e.first_frame_ms, e.total_ms);
+            e.bitrate_kbps, e.packet_loss_percent, e.quality, e.e2e_ms,
+            e.type == (int)RealtimeEventType.Timing ? ReadTiming(in info) : null);
+    }
+
+    /// <summary>Reads only fields written by the loaded version of the native runtime.</summary>
+    private static unsafe RealtimeLaunchTiming ReadTiming(in xmax_event_info info)
+    {
+        static double? Available(double milliseconds) => milliseconds >= 0 ? milliseconds : null;
+
+        var value = info.@event;
+        bool extended = info.struct_size >= sizeof(xmax_event_info);
+        return new(
+            Available(value.session_ms),
+            Available(value.rtc_join_ms),
+            Available(value.publish_ms),
+            Available(value.first_frame_ms),
+            Available(value.total_ms)
+        )
+        {
+            RtcInitializationMilliseconds = extended ? Available(info.timing.rtc_initialization_ms) : null,
+            LocalStreamPreparationMilliseconds = extended ? Available(info.timing.local_stream_preparation_ms) : null,
+            StartSignalSubmissionMilliseconds = extended ? Available(info.timing.start_signal_submission_ms) : null,
+            RemoteStreamWaitMilliseconds = extended ? Available(info.timing.remote_stream_wait_ms) : null
+        };
     }
 }

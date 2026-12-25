@@ -41,14 +41,12 @@ class RoomController {
      * Joins the server-assigned room and enables media-thread publication only after success.
      *
      * @param[in] value The server-assigned room identity and credentials.
-     * @param[in] encoding The uplink encoding configuration for this join.
      * @param[in] publish_audio Whether to publish a custom PCM track on join.
      * @param[in] callbacks The room's result-frame, statistics, and failure callbacks.
      * @param[in] cancel The cooperative cancellation predicate.
      */
     void join(
         const RtcSessionConnection& value,
-        VideoEncodingConfiguration encoding,
         bool publish_audio,
         RtcEventListener callbacks,
         const Cancel& cancel

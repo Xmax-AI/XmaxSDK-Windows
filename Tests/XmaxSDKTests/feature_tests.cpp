@@ -58,11 +58,26 @@ struct FakeCamera : CameraCapture {
     }
 };
 static void camera_creation_options() {
+    struct MicrophoneProbe final : FakeRtc {
+        FakeMicrophoneInput& microphone;
+        explicit MicrophoneProbe(FakeMicrophoneInput& input) : microphone(input) {}
+        void initialize_engine(const std::string& id, VideoEncodingConfiguration config, bool audio) override {
+            if (audio)
+                CHECK(microphone.devices.size() == 1 && !microphone.devices.front()->active);
+            FakeRtc::initialize_engine(id, config, audio);
+        }
+        void join_room(const RtcRoomJoinConfiguration& room, bool audio, RtcEventListener listener,
+                       const Cancel& cancel) override {
+            if (audio)
+                CHECK(!microphone.devices.front()->active);
+            FakeRtc::join_room(room, audio, std::move(listener), cancel);
+        }
+    };
+    FakeMicrophoneInput microphone;
     auto http = std::make_shared<FakeHttp>();
-    auto rtc = std::make_shared<FakeRtc>();
+    auto rtc = std::make_shared<MicrophoneProbe>(microphone);
     auto probe = std::make_shared<CaptureProbe>();
     Config config; config.key = "test";
-    FakeMicrophoneInput microphone;
     XmaxRealtimeManager sdk(std::make_shared<ApiService>(config, http), [rtc] { return rtc; },
         std::chrono::seconds(10), [probe] { return std::make_unique<FakeCamera>(probe); },
         {}, [](const std::string&) {}, microphone.factory());
@@ -73,7 +88,9 @@ static void camera_creation_options() {
     CHECK(http->count("POST /session") == 0);
     auto preview = sdk.acquire_local_frame();
     CHECK(preview && preview->presentation_mirrored);
+    CHECK(microphone.devices.empty());
     sdk.connect(false);
+    CHECK(microphone.devices.size() == 1 && microphone.devices.front()->active);
     CHECK(rtc->audio_published && microphone.devices.back()->id == "recording-endpoint" && rtc->encoding.mirrored);
     sdk.disconnect(true);
     sdk.create_local_camera_stream("two", {1920,1080,30}, false, false);
@@ -227,9 +244,11 @@ static void quality_policy() {
     CHECK(quality_format({1920, 1024, 30}, 2, false).width == 1680);
     auto rtc = std::make_shared<FakeRtc>();
     StreamController stream([rtc] { return rtc; });
+    const auto video_settings = stream.prepare(xmax::RtcProvider::agora, {1920, 1024, 30});
     stream.allocate();
+    stream.initialize_engine(video_settings, false);
     const auto cancel = [] { return false; };
-    stream.join({"a", "r", "u", "t", "b"}, {1920, 1024, 30}, false, {}, cancel);
+    stream.join({"a", "r", "u", "t", "b"}, false, {}, cancel);
     stream.start("p", "", false, true, cancel);
     double stamp = std::chrono::duration<double>(Clock::now().time_since_epoch()).count() - .1;
     CHECK(stream.observe_quality(1, 4, stamp, cancel).empty());
@@ -266,10 +285,10 @@ static void playback_subscription_failure() {
 
 static void playback_policy_before_join() {
     struct Probe : FakeRtc {
-        void join_room(const RtcRoomJoinConfiguration& connection, VideoEncodingConfiguration format, bool mic,
+        void join_room(const RtcRoomJoinConfiguration& connection, bool mic,
                   RtcEventListener callbacks, const Cancel& cancel) override {
             CHECK(remote_volume == 0);
-            FakeRtc::join_room(connection, format, mic, std::move(callbacks), cancel);
+            FakeRtc::join_room(connection, mic, std::move(callbacks), cancel);
         }
     };
     auto http = std::make_shared<FakeHttp>();
@@ -565,48 +584,152 @@ static void long_signaling_keepalive() {
     CHECK(room_heartbeat && sdk.state_snapshot().state == XMAX_GENERATING);
     sdk.disconnect(true);
 }
+/**
+ * Each branch must reach the other before it can complete, independently of CPU speed.
+ */
+struct ParallelStartup final : FakeHttp, FakeRtc {
+    std::promise<void> initializing;
+    std::promise<void> requesting;
+    bool fail_engine = false;
+    bool cancel_request = false;
+    std::atomic<bool> cancelled{false};
+
+    void initialize_engine(const std::string& app_id, VideoEncodingConfiguration config, bool audio) override {
+        CHECK(app_id == agora_app_id);
+        CHECK(config.format.width > 0 && config.format.height > 0);
+        FakeRtc::initialize_engine(app_id, config, audio);
+        initializing.set_value();
+        CHECK(requesting.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+        if (fail_engine)
+            throw Error(XMAX_RTC_ERROR, "Engine initialization failed");
+    }
+
+    HttpResponse request(const HttpRequest& input, const Cancel& cancel) override {
+        if (input.method == "POST" && input.url.find("/session") != std::string::npos) {
+            requesting.set_value();
+            CHECK(initializing.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+            CHECK(joins == 0);
+            cancelled = cancel_request;
+        }
+        return FakeHttp::request(input, cancel);
+    }
+};
+
+static void parallel_connection_rollback() {
+    for (auto expected : {XMAX_SESSION_ERROR, XMAX_RTC_ERROR, XMAX_CANCELLED}) {
+        auto probe = std::make_shared<ParallelStartup>();
+        probe->fail_engine = expected == XMAX_RTC_ERROR;
+        probe->malformed = expected == XMAX_SESSION_ERROR;
+        probe->cancel_request = expected == XMAX_CANCELLED;
+        Config config;
+        config.key = "test";
+        XmaxRealtimeManager sdk(std::make_shared<ApiService>(config, probe), [probe] { return probe; });
+        sdk.prepare({1920, 1024, 30});
+        expect_error(expected, [&] { sdk.connect(false, 0, [&] { return probe->cancelled.load(); }); });
+        CHECK(probe->joins == 0 && probe->leaves == 1);
+        CHECK(probe->count("DELETE /session/session-1") == 1);
+        CHECK(sdk.state_snapshot().state == XMAX_READY);
+    }
+}
+
+static void generation_startup_deadline() {
+    using namespace std::chrono_literals;
+    struct Probe final : FakeRtc {
+        Clock::time_point initialized;
+        Clock::time_point deadline;
+        int subscriptions = 0;
+
+        void initialize_engine(
+            const std::string& app_id,
+            VideoEncodingConfiguration config,
+            bool audio
+        ) override {
+            initialized = Clock::now();
+            FakeRtc::initialize_engine(app_id, config, audio);
+        }
+
+        void subscribe_remote_video(
+            const Cancel& cancel,
+            Clock::time_point limit
+        ) override {
+            deadline = limit;
+            ++subscriptions;
+            FakeRtc::subscribe_remote_video(cancel, limit);
+        }
+    };
+    for (bool preconnected : {false, true}) {
+        auto rtc = std::make_shared<Probe>();
+        auto http = std::make_shared<FakeHttp>();
+        Config config;
+        config.key = "test";
+        XmaxRealtimeManager sdk(std::make_shared<ApiService>(config, http), [rtc] { return rtc; });
+        sdk.prepare({1920, 1024, 30});
+        if (preconnected)
+            sdk.connect(false);
+        const auto before = Clock::now();
+        sdk.start("first", "", false, false);
+        CHECK(rtc->deadline >= before + 30s);
+        CHECK(rtc->deadline <= (preconnected ? Clock::now() : rtc->initialized) + 30s);
+
+        xmax_event_info info{};
+        while (sdk.poll(info)) {}
+        sdk.start("second", "", false, false);
+        sdk.update("third", "", false);
+        CHECK(rtc->subscriptions == 1);
+        while (sdk.poll(info))
+            CHECK(info.event.type != XMAX_EVENT_TIMING);
+        sdk.disconnect(true);
+    }
+}
+
 static void publication_timing() {
-    auto http = std::make_shared<FakeHttp>();
-    auto rtc = std::make_shared<FakeRtc>();
+    auto rtc = std::make_shared<ParallelStartup>();
     Config config;
     config.key = "test";
-    XmaxRealtimeManager sdk(std::make_shared<ApiService>(config, http), [rtc] { return rtc; });
+    XmaxRealtimeManager sdk(std::make_shared<ApiService>(config, rtc), [rtc] { return rtc; });
     sdk.prepare({1920, 1024, 30});
     sdk.start("test", "", false, false);
-    xmax_event event{};
-    bool initial = false;
-    while (sdk.poll(event))
-        if (event.type == XMAX_EVENT_TIMING) {
-            CHECK(event.publish_ms == -1);
-            initial = true;
+    xmax_event_info info{};
+    std::vector<xmax_realtime_timing> reports;
+    while (sdk.poll(info))
+        if (info.event.type == XMAX_EVENT_TIMING)
+            reports.push_back(info.timing);
+    const double xmax_realtime_timing::*stages[]{
+        &xmax_realtime_timing::local_stream_preparation_ms,
+        &xmax_realtime_timing::rtc_initialization_ms,
+        &xmax_realtime_timing::session_ms,
+        &xmax_realtime_timing::rtc_join_ms,
+        &xmax_realtime_timing::publish_ms,
+        &xmax_realtime_timing::start_signal_submission_ms,
+        &xmax_realtime_timing::remote_stream_wait_ms,
+        &xmax_realtime_timing::first_frame_ms
+    };
+    CHECK(reports.size() == std::size(stages) + 1);
+    for (size_t i = 0; i < reports.size(); ++i) {
+        for (size_t j = 0; j < std::size(stages); ++j) {
+            const auto value = reports[i].*stages[j];
+            CHECK(j < i ? value >= 0 && value == reports.back().*stages[j] : value == -1);
         }
-    CHECK(initial && bool(rtc->callbacks.published));
-    const auto old_publication = rtc->callbacks.published;
-    rtc->callbacks.published();
+    }
+    for (size_t i = 0; i + 1 < reports.size(); ++i)
+        CHECK(reports[i].total_ms == -1);
+    const auto& result = reports.back();
+    CHECK(result.session_ms >= 0 && result.rtc_initialization_ms >= 0 && result.rtc_join_ms >= 0);
+    CHECK(result.local_stream_preparation_ms >= 0 && result.publish_ms >= 0);
+    CHECK(result.start_signal_submission_ms >= 0 && result.remote_stream_wait_ms >= 0);
+    CHECK(result.first_frame_ms >= 0 && result.total_ms >= 0);
+    const auto sum = result.session_ms + result.rtc_initialization_ms + result.local_stream_preparation_ms +
+                     result.rtc_join_ms + result.publish_ms + result.start_signal_submission_ms +
+                     result.remote_stream_wait_ms + result.first_frame_ms;
+    CHECK(sum - std::min(result.session_ms, result.rtc_initialization_ms) <= result.total_ms + 0.001);
+    if (rtc->callbacks.published)
+        rtc->callbacks.published();
     sdk.state_snapshot();
-    bool measured = false;
-    while (sdk.poll(event))
-        if (event.type == XMAX_EVENT_TIMING) {
-            CHECK(event.publish_ms >= 0);
-            measured = true;
-        }
-    CHECK(measured);
-    rtc->callbacks.published();
-    sdk.state_snapshot();
-    CHECK(!sdk.poll(event));
-    sdk.disconnect(false);
-    sdk.start("test", "", false, false);
-    old_publication();
-    sdk.state_snapshot();
-    bool restarted = false;
-    while (sdk.poll(event))
-        if (event.type == XMAX_EVENT_TIMING) {
-            CHECK(event.publish_ms == -1);
-            restarted = true;
-        }
-    CHECK(restarted);
+    while (sdk.poll(info))
+        CHECK(info.event.type != XMAX_EVENT_TIMING);
     sdk.disconnect(true);
 }
+
 static void async_exception_boundary() {
     std::atomic<int> failures{0};
     XmaxRealtimeLifecycleManager coordinator([&](Error error) {
@@ -629,6 +752,8 @@ int main() {
              {"CPU conversion and contain", conversion},
              {"adaptive quality policy", quality_policy},
              {"async exception containment", async_exception_boundary},
+             {"parallel engine and session rollback", parallel_connection_rollback},
+             {"shared generation startup deadline", generation_startup_deadline},
              {"actual publication timing and stale callback isolation", publication_timing},
              {"dual keepalive during long signaling", long_signaling_keepalive},
              {"playback policy applied before subscription", playback_policy_before_join},

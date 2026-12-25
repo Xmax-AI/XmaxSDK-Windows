@@ -46,6 +46,7 @@ internal sealed partial class XmaxRealtime : IXmaxRealtimeManaging
         this.callbackContext = callbackContext;
         operations = new(handle);
         stateListener.Publish(new(RealtimeConnectionState.Idle));
+        timingListener.Publish(new(null, null, null, null, null));
         eventsWorker = Task.Run(PumpEventsAsync);
     }
 

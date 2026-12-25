@@ -11,6 +11,7 @@
 #include "Core/Realtime/XmaxRealtimeManager.hpp"
 #include "Core/Realtime/XmaxRealtimeFactory.hpp"
 #include "Foundation/Logging/XmaxLogger.hpp"
+#include "Foundation/Text/Utf8.hpp"
 #include "Service/Media/MediaService.hpp"
 #include <algorithm>
 #include <cstring>
@@ -84,9 +85,19 @@ XmaxRealtimeManager::XmaxRealtimeManager(
       ),
       media_(std::move(camera), std::move(microphone_validator), std::move(microphone)),
       generation_(media_.interaction),
+      timing_(
+          Clock::now,
+          [this](const xmax_realtime_timing& timing, const Error* error) {
+              emit_timing(
+                  timing,
+                  error
+              );
+          }
+      ),
       heartbeat_interval_(heartbeat),
       lifecycle_(
-          [this](Error error) { fail(std::move(error)); }
+          [this](Error error) { fail(std::move(error)); },
+          [this](const Error& error) { timing_.failure(error); }
       ) {
     require(
         bool(api_),
@@ -333,6 +344,8 @@ void XmaxRealtimeManager::complete_external_stream(
  * Binds local preview to a new media revision, rejecting earlier frames.
  */
 void XmaxRealtimeManager::bind_local(bool preserve_stream) {
+    if (!preserve_stream)
+        timing_.reset();
     std::lock_guard<std::mutex> lock(media_binding_mutex_);
     if (!preserve_stream) {
         ++local_stream_id_;
@@ -524,20 +537,26 @@ void XmaxRealtimeManager::stop_media(StopMediaSource source) {
  * Creates a server session and joins RTC, rolling back allocated resources on cancellation or failure.
  *
  * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
- * @param[in] epoch The cancellation revision captured when the operation starts, used to reject stale
- * work.
+ * @param[in] token Guards the connection and carries the deadline for an implicit connection.
  * @param[in] microphone Whether to start microphone capture when joining the RTC room.
  */
 void XmaxRealtimeManager::connect_impl(
     const Cancel& cancel,
-    uint64_t epoch,
+    const Lifecycle::Token& token,
     bool microphone
 ) {
-    require(
-        !cancel(),
-        XMAX_CANCELLED,
-        "Operation cancelled"
-    );
+    const auto epoch = lifecycle_.epoch();
+    const auto deadline = token.deadline();
+    const auto check_connection = [&] {
+        require(
+            !cancel(),
+            XMAX_CANCELLED,
+            "Connection cancelled"
+        );
+        token.ensure_current();
+    };
+
+    check_connection();
     require(
         can_connect(),
         XMAX_INVALID_STATE,
@@ -559,34 +578,23 @@ void XmaxRealtimeManager::connect_impl(
                                     (microphone || media_.microphone().enabled());
     if (capture_microphone) {
         prepare_microphone(epoch);
-        require(!cancel(), XMAX_CANCELLED, "Connection cancelled");
+        check_connection();
     }
 
-    timing_.begin_session();
-    connection_.create(
-        stream_,
-        cancel
+    const auto format = media_.external().format();
+    const bool publish_audio = capture_microphone || media_.external().has_audio();
+    const auto encoding = stream_.prepare(
+        api_->config().provider(),
+        format,
+        MediaService::generation(
+            format,
+            model_info()
+        )
     );
-    timing_.finish_session();
-    timing_.begin_join();
 
     RtcEventListener callbacks;
-    callbacks.published = [this, epoch, publication = timing_.publication()] {
-        if (lifecycle_.epoch() != epoch)
-            return;
-
-        if (!RealtimeTiming::published(
-                publication,
-                Clock::now()
-            ))
-            return;
-
-        lifecycle_.enqueue([this, epoch, publication] {
-            if (lifecycle_.epoch() == epoch && lifecycle_.state() == XMAX_GENERATING &&
-                timing_.update_publication(publication))
-                emit_timing(timing_.snapshot());
-        });
-    };
+    callbacks.remote_timing = timing_.bind_remote();
+    callbacks.publishing = [this] { timing_.record(RealtimeTiming::publication); };
     callbacks.local_revision = [this, epoch] {
         return lifecycle_.epoch() == epoch ? render_.media_frames().local_revision() : uint64_t{0};
     };
@@ -642,27 +650,51 @@ void XmaxRealtimeManager::connect_impl(
             [this, epoch] { return lifecycle_.epoch() == epoch; }
         );
     };
-    // Preview remains live while warmup overlaps microphone/session preparation. No RTC publication
-    // can start before the barrier; cancellation is checked throughout the wait.
-    while (Clock::now() < warmup_deadline) {
-        require(!cancel(), XMAX_CANCELLED, "Camera warmup cancelled");
-        std::this_thread::sleep_until(std::min(warmup_deadline, Clock::now() + std::chrono::milliseconds(5)));
-    }
-    connection_.join(
+
+    check_connection();
+    timing_.record(RealtimeTiming::initialization);
+    stream_.allocate();
+    check_connection();
+
+    // Let an in-flight create return its session ID so rollback can release it after the deadline.
+    connection_.create(
         stream_,
-        media_.external().format(),
-        capture_microphone || media_.external().has_audio(),
-        std::move(callbacks),
-        cancel,
-        MediaService::generation(media_.external().format(), model_info())
+        encoding,
+        publish_audio,
+        timing_,
+        cancel
     );
-    require(
-        !cancel(),
-        XMAX_CANCELLED,
-        "Operation cancelled"
-    );
+    check_connection();
+
+    timing_.record(RealtimeTiming::join);
+    try {
+        connection_.join(
+            stream_,
+            publish_audio,
+            std::move(callbacks),
+            [cancel, deadline] { return cancel() || Clock::now() >= deadline; }
+        );
+    } catch (const Error& error) {
+        // RTC reports an interrupted wait as cancellation, even when the startup deadline elapsed.
+        if (error.code == XMAX_CANCELLED && !cancel())
+            token.ensure_current();
+        throw;
+    }
+    check_connection();
+
     render_.bind(epoch);
-    timing_.begin_publication();
+    check_connection();
+
+    // Let room entry overlap camera warmup. Gate only the delivery of local audio and video.
+    while (Clock::now() < warmup_deadline) {
+        std::this_thread::sleep_until(std::min({
+            warmup_deadline,
+            deadline,
+            Clock::now() + std::chrono::milliseconds(5)
+        }));
+        check_connection();
+    }
+
     media_.external().start(
         [this, connection_cancel = lifecycle_.cancellation(epoch)](const Frame& frame) {
             if (!connection_cancel())
@@ -673,17 +705,14 @@ void XmaxRealtimeManager::connect_impl(
                 stream_.push_audio(frame);
         }
     );
-    require(
-        !cancel(),
-        XMAX_CANCELLED,
-        "Operation cancelled"
-    );
+    check_connection();
 
-    if (auto* file = media_.file())
+    if (auto* file = media_.file()) {
         file->prime();
+        check_connection();
+    }
     if (capture_microphone)
         media_.microphone().activate();
-    timing_.finish_join();
 }
 
 /**
@@ -716,7 +745,7 @@ uint64_t XmaxRealtimeManager::connect(
             token.failure_scope(Scope::Connection);
             connect_impl(
                 cancel,
-                lifecycle_.epoch(),
+                token,
                 microphone
             );
             require(!cancel(), XMAX_CANCELLED, "Connection cancelled");
@@ -903,7 +932,7 @@ Lifecycle::CleanupResult XmaxRealtimeManager::cleanup(
     }
     render_.unbind(lifecycle_.epoch());
 
-    timing_.reset_publication();
+    timing_.cancel();
 
     const auto session_id = connection_.active().id;
 
@@ -1225,11 +1254,28 @@ xmax_video_statistics XmaxRealtimeManager::video_statistics(
 /**
  * Publishes a timing snapshot with the current lifecycle state and session/task identities.
  *
- * @param[in] event The completed or failed startup timing snapshot.
+ * @param[in] timing The latest startup stage durations.
+ * @param[in] error Optional failure that ended the attempt.
  */
 void XmaxRealtimeManager::emit_timing(
-    xmax_event event
+    const xmax_realtime_timing& timing,
+    const Error* error
 ) {
+    xmax_event event{};
+    event.type = XMAX_EVENT_TIMING;
+    event.session_ms = timing.session_ms;
+    event.rtc_join_ms = timing.rtc_join_ms;
+    event.publish_ms = timing.publish_ms;
+    event.first_frame_ms = timing.first_frame_ms;
+    event.total_ms = timing.total_ms;
+    if (error) {
+        event.code = error->code;
+        copy_utf8(
+            event.message,
+            sizeof(event.message),
+            XmaxLogger::redact(error->what())
+        );
+    }
     event.state = lifecycle_.state();
     copy_utf8(
         event.session_id,
@@ -1241,7 +1287,12 @@ void XmaxRealtimeManager::emit_timing(
         sizeof(event.task_id),
         stream_.task()
     );
-    lifecycle_.emit(event);
+    lifecycle_.emit(
+        event,
+        XMAX_REASON_NORMAL,
+        error,
+        &timing
+    );
 }
 } // namespace xmax::detail
 

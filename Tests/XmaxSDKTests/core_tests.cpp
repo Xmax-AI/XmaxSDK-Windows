@@ -46,14 +46,14 @@ static void protocol() {
     expect_error(XMAX_INVALID_ARGUMENT,
                  [&] { api.request("GET", "/../secret", nullptr, [] { return false; }); });
     CHECK(http->calls.empty());
-    json extra{{"rtc_app_id", std::string(realtime_rtc_app_id) + "\n"}, {"room_id", " r "},
+    json extra{{"rtc_app_id", std::string(agora_app_id) + "\n"}, {"room_id", " r "},
                {"rtc_user_id", u8"\u3000u\u200b"}, {"room_token", "\tt"}, {"rtc_bot_id", "b\r"}};
     const auto parsed = parse_connection({{"sessionUid", " id "}, {"modelExtra", extra.dump()}});
-    CHECK(parsed.id == "id" && parsed.room.app_id == realtime_rtc_app_id && parsed.room.room == "r" &&
+    CHECK(parsed.id == "id" && parsed.room.app_id == agora_app_id && parsed.room.room == "r" &&
           parsed.room.user == "u" && parsed.room.room_token() == "t" && parsed.room.bot == "b");
     extra["rtc_app_id"] = "different-app";
     expect_error(XMAX_SESSION_ERROR, [&] { parse_connection({{"sessionUid", "id"}, {"modelExtra", extra}}); });
-    extra["rtc_app_id"] = realtime_rtc_app_id;
+    extra["rtc_app_id"] = agora_app_id;
     extra["room_token"] = u8"\u3000\t";
     expect_error(XMAX_SESSION_ERROR, [&] { parse_connection({{"sessionUid", "id"}, {"modelExtra", extra}}); });
 }

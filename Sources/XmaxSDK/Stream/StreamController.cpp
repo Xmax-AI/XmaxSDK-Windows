@@ -12,8 +12,148 @@
 #include "Foundation/Logging/XmaxLogger.hpp"
 #include "Foundation/Runtime/RuntimeInfo.hpp"
 #include "Stream/Encoding/EncodingBitratePolicy.hpp"
+#include <atomic>
+#include <chrono>
+#include <mutex>
 
 namespace xmax::detail {
+
+/**
+ * Isolates synchronous frame rejections from capture callbacks for one joined room.
+ * A sustained rejection ends the connection through its original lifecycle callback.
+ */
+struct StreamController::Publication {
+
+    /**
+     * Tracks an uninterrupted run of rejections and limits diagnostics across runs.
+     */
+    struct Track {
+
+        /**
+         * The number of rejections since the last successful submission.
+         */
+        unsigned count = 0;
+
+        /**
+         * The start of the current run, valid while count is nonzero.
+         */
+        Clock::time_point first;
+
+        /**
+         * The earliest time to log another dropped frame for this track.
+         */
+        Clock::time_point next_warning;
+    };
+
+    /**
+     * The transport retained by in-flight submissions.
+     */
+    std::shared_ptr<RtcManaging> rtc;
+
+    /**
+     * Reports a terminal error against the original connection revision.
+     */
+    std::function<void(Error)> failure;
+
+    /**
+     * Protects both tracks. RTC operations and lifecycle callbacks run outside this lock.
+     */
+    std::mutex mutex;
+
+    /**
+     * The rejection history for video frames.
+     */
+    Track video;
+
+    /**
+     * The rejection history for PCM packets.
+     */
+    Track audio;
+
+    /**
+     * Whether a sustained rejection has already been reported for this connection.
+     */
+    std::atomic<bool> failed{false};
+
+    /**
+     * Ends a rejection streak after a successful submission or an intentional publication pause.
+     *
+     * @param[in,out] track The history for the affected media type.
+     */
+    void reset(
+        Track& track
+    ) {
+        std::lock_guard lock(mutex);
+        track.count = 0;
+    }
+
+    /**
+     * Drops isolated RTC rejections. Validation and capture errors retain their original handling.
+     *
+     * @tparam Send The synchronous adapter operation.
+     * @param[in,out] track The history for the submitted media type.
+     * @param[in] send Submits the borrowed frame once.
+     */
+    template <class Send>
+    void submit(
+        Track& track,
+        Send send
+    ) {
+        if (failed)
+            return;
+
+        try {
+            send(*rtc);
+            reset(track);
+        } catch (const Error& error) {
+            if (error.code != XMAX_RTC_ERROR)
+                throw;
+
+            unsigned count;
+            bool warn;
+            bool terminal;
+            {
+                std::lock_guard lock(mutex);
+                if (failed)
+                    return;
+
+                const auto now = Clock::now();
+                count = ++track.count;
+                if (count == 1)
+                    track.first = now;
+                // Require both a sustained outage and multiple attempts, regardless of frame rate.
+                terminal = count >= 3 && now - track.first >= std::chrono::seconds(1);
+                warn = terminal || now >= track.next_warning;
+                if (warn)
+                    track.next_warning = now + std::chrono::seconds(5);
+                if (terminal)
+                    failed = true;
+            }
+
+            if (warn) {
+                XmaxLogger::write(
+                    LogCategory::RTC,
+                    terminal ? XMAX_LOG_ERROR : XMAX_LOG_WARNING,
+                    [&](auto language) {
+                        return XmaxLogger::localized(
+                                   language,
+                                   "RTC 送帧失败",
+                                   "RTC frame submission failed"
+                               ) +
+                               " (" + provider_identifier(rtc->provider()) +
+                               (&track == &audio ? ", audio, " : ", video, ") +
+                               "consecutive=" + std::to_string(count) + ") " + error.what();
+                    }
+                );
+            }
+            if (terminal) {
+                if (!failure)
+                    throw;
+                failure(error);
+            }
+        }
+    }
+};
 
 /**
  * Leaves RTC, drains callbacks, and releases publication and signaling resources.
@@ -22,39 +162,12 @@ StreamController::~StreamController() {
     stop();
 }
 
-/**
- * Creates the native RTC adapter before allocating a server session.
- */
-void StreamController::allocate() {
-    require(!rtc_, XMAX_INVALID_STATE, "RTC transport already allocated");
-    auto rtc = factory_();
-    room_.bind(rtc);
-    rtc_ = rtc;
-    encoding_.provider(rtc->provider());
-    // Always receive pre-mix PCM. Only the shared player may drive a speaker.
-    rtc->set_remote_audio_volume(0.f);
-}
-
-/**
- * Joins the room with input encoding, audio policy, and lifecycle-protected callbacks.
- *
- * @param[in] connection The current RTC room connection information.
- * @param[in] format The requested pixel dimensions and frame rate, subject to the interface's format
- * limits.
- * @param[in] publish_audio Whether to publish a custom PCM track on join.
- * @param[in] callbacks Callbacks for result frames, RTC events, failures, and first publication; drained
- * before stop returns.
- * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
- * @param[in] generation_format The generation canvas; zero dimensions select the input format.
- */
-void StreamController::join(
-    const RtcSessionConnection& connection,
+VideoEncodingConfiguration StreamController::prepare(
+    RtcProvider provider,
     xmax_video_format format,
-    bool publish_audio,
-    RtcEventListener callbacks,
-    const Cancel& cancel,
     xmax_video_format generation_format
 ) {
+    encoding_.provider(provider);
     format_ = format;
     generation_format_ = generation_format.width ? generation_format : format;
 
@@ -70,15 +183,44 @@ void StreamController::join(
             Clock::now() - quality_saved_[1] >= std::chrono::hours(1) ? 2 : cached_quality_[1];
     }
 
+    quality_.reset_samples();
     while (quality_.up.level > 1) {
         try {
-            uplink_encoding(quality_.up.level);
-            break;
+            return uplink_encoding(quality_.up.level);
         } catch (const Error&) {
             --quality_.up.level;
         }
     }
-    quality_.reset_samples();
+    return uplink_encoding(quality_.up.level);
+}
+
+void StreamController::allocate() {
+    require(!rtc_, XMAX_INVALID_STATE, "RTC transport already allocated");
+    auto rtc = factory_();
+    room_.bind(rtc);
+    rtc_ = rtc;
+    // Always receive pre-mix PCM. Only the shared player may drive a speaker.
+    rtc->set_remote_audio_volume(0.f);
+}
+
+void StreamController::initialize_engine(
+    VideoEncodingConfiguration encoding,
+    bool publish_audio
+) {
+    const std::string app_id(default_rtc_app_id(rtc_->provider()));
+    rtc_->initialize_engine(
+        app_id,
+        encoding,
+        publish_audio
+    );
+}
+
+void StreamController::join(
+    const RtcSessionConnection& connection,
+    bool publish_audio,
+    RtcEventListener callbacks,
+    const Cancel& cancel
+) {
     require(
         rtc_.get() != nullptr,
         XMAX_INVALID_STATE,
@@ -86,15 +228,20 @@ void StreamController::join(
     );
     require(connection.provider() == rtc_->provider(), XMAX_SESSION_ERROR, "RTC adapter mismatch");
     rtc_->select_remote_user(connection.bot);
+    auto publication = std::make_shared<Publication>();
+    publication->rtc = rtc_;
+    publication->failure = callbacks.failure;
     room_.join(
         connection,
-        uplink_encoding(quality_.up.level),
         publish_audio,
         std::move(callbacks),
         cancel
     );
     rtc_->observe_remote_media(true);
-    std::atomic_store(&media_rtc_, rtc_);
+    std::atomic_store(
+        &publication_,
+        std::move(publication)
+    );
     XmaxLogger::write(
         LogCategory::Stream,
         XMAX_LOG_INFO,
@@ -105,8 +252,8 @@ void StreamController::join(
                        "RTC Connected"
                    ) +
                    "\n└─ " +
-                   std::to_string(format.width) + " × " + std::to_string(format.height) + " @ " +
-                   std::to_string(format.fps) + " fps, audio=" + (publish_audio ? "on" : "off");
+                   std::to_string(format_.width) + " × " + std::to_string(format_.height) + " @ " +
+                   std::to_string(format_.fps) + " fps, audio=" + (publish_audio ? "on" : "off");
         }
     );
 }
@@ -282,14 +429,17 @@ void StreamController::stop() noexcept {
         } catch (...) {
         }
     }
-    std::atomic_store(&media_rtc_, std::shared_ptr<RtcManaging>{});
+    std::atomic_store(
+        &publication_,
+        std::shared_ptr<Publication>{}
+    );
     room_.leave();
     rtc_.reset();
     quality_.reset_samples();
 }
 
 /**
- * Publishes a frame using a thread-safe snapshot of the active RTC adapter.
+ * Publishes a frame using the active connection's video rejection history.
  *
  * @param[in] frame The frame or borrowed view to deliver; its pixels must remain valid until this
  * synchronous call returns.
@@ -297,8 +447,34 @@ void StreamController::stop() noexcept {
 void StreamController::push(
     const Frame& frame
 ) {
-    if (auto rtc = std::atomic_load(&media_rtc_))
-        rtc->push_external_video_frame(frame);
+    if (auto publication = std::atomic_load(&publication_))
+        publication->submit(
+            publication->video,
+            [&](RtcManaging& rtc) { rtc.push_external_video_frame(frame); }
+        );
+}
+
+void StreamController::audio_publication(
+    bool enabled
+) {
+    if (!room_.joined())
+        return;
+
+    rtc_->publish_local_audio(enabled);
+    if (!enabled) {
+        if (auto publication = std::atomic_load(&publication_))
+            publication->reset(publication->audio);
+    }
+}
+
+void StreamController::push_audio(
+    const ExternalAudioPacket& frame
+) {
+    if (auto publication = std::atomic_load(&publication_))
+        publication->submit(
+            publication->audio,
+            [&](RtcManaging& rtc) { rtc.push_external_audio_frame(frame); }
+        );
 }
 
 /**

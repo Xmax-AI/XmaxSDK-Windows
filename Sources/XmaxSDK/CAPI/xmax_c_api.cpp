@@ -249,6 +249,25 @@ void sized(
 }
 
 /**
+ * Validates the event buffer before consuming a queued event. Older ABI v2 callers provide
+ * the complete prefix through error details, without the appended startup snapshot.
+ *
+ * @param[in] info The caller's size-tagged output buffer.
+ * @return The number of bytes supported by both caller and runtime.
+ */
+uint32_t event_info_size(
+    const xmax_event_info* info
+) {
+    constexpr auto prefix = offsetof(xmax_event_info, timing);
+    require(
+        info && (info->struct_size == prefix || info->struct_size >= sizeof(*info)),
+        XMAX_INVALID_ARGUMENT,
+        "Missing or incompatible event information size"
+    );
+    return info->struct_size == prefix ? uint32_t(prefix) : uint32_t(sizeof(*info));
+}
+
+/**
  * Rejects a null required handle or output pointer.
  *
  * @param[in] p The required non-null handle or output pointer.
@@ -433,8 +452,14 @@ xmax_result XMAX_CALL xmax_realtime_get_state_info(
         __func__,
         [&] {
             handle(realtime);
-            sized(info);
-            *info = realtime->session->state_info();
+            const auto size = event_info_size(info);
+            auto snapshot = realtime->session->state_info();
+            snapshot.struct_size = size;
+            std::memcpy(
+                info,
+                &snapshot,
+                size
+            );
         }
     );
 }
@@ -453,8 +478,17 @@ xmax_result XMAX_CALL xmax_realtime_poll_event_info(
         __func__,
         [&] {
             handle(realtime);
-            sized(info);
-            found = realtime->session->poll(*info);
+            const auto size = event_info_size(info);
+            xmax_event_info next{};
+            found = realtime->session->poll(next);
+            if (found) {
+                next.struct_size = size;
+                std::memcpy(
+                    info,
+                    &next,
+                    size
+                );
+            }
         }
     );
     return result == XMAX_OK && !found ? XMAX_NO_EVENT : result;

@@ -14,7 +14,7 @@
 namespace xmax::detail {
 
 /**
- * Formats RTC metrics, quality changes, and startup timing as filterable diagnostics.
+ * Formats RTC metrics and quality changes as filterable diagnostics.
  */
 struct RtcStatsLogger {
 
@@ -43,10 +43,10 @@ struct RtcStatsLogger {
     ) noexcept;
 
     /**
-     * Logs startup timing, network quality, quality adjustments, and performance events in the configured
+     * Logs network quality, quality adjustments, and performance events in the configured
      * language.
      *
-     * @param[in] e The startup timing, network quality, or performance event to log.
+     * @param[in] e The network quality, or performance event to log.
      */
     static void event(
         const xmax_event& e

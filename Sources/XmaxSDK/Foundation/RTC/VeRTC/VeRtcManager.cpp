@@ -52,21 +52,46 @@ class VeRtcManager final : public NativeRtcManager,
     }
 
     /**
-     * Configures external capture and observation before the first join request.
+     * Creates the Volcengine instance and configures external capture before room entry.
+     *
+     * @param[in] app_id The application ID bound to the engine until destruction.
+     * @param[in] encoding The initial uplink video settings.
      */
-    void initialize(
-        const RtcRoomJoinConfiguration& c,
-        VideoEncodingConfiguration encoding
+    void initialize_engine(
+        const std::string& app_id,
+        VideoEncodingConfiguration encoding,
+        bool
     ) override {
+        app_id_ = app_id;
+        initial_encoding_ = encoding;
         EngineConfig config{};
-        config.app_id = c.app_id.c_str();
-        engine_ = IRTCEngine::createRTCEngine(config, this);
-        require(engine_ != nullptr, XMAX_RTC_ERROR, "VeRTC engine creation failed");
-        check(engine_->setVideoSourceType(kVideoSourceTypeExternal), "setVideoSourceType");
-        check(engine_->setAudioSourceType(kAudioSourceTypeExternal), "setAudioSourceType");
-        check(engine_->registerAudioFrameObserver(this), "registerAudioFrameObserver");
+        config.app_id = app_id_.c_str();
+        engine_ = IRTCEngine::createRTCEngine(
+            config,
+            this
+        );
+        require(
+            engine_ != nullptr,
+            XMAX_RTC_ERROR,
+            "VeRTC engine creation failed"
+        );
         check(
-            engine_->enableAudioFrameCallback(AudioFrameCallbackMethod::kRemoteUser, AudioFormat{}),
+            engine_->setVideoSourceType(kVideoSourceTypeExternal),
+            "setVideoSourceType"
+        );
+        check(
+            engine_->setAudioSourceType(kAudioSourceTypeExternal),
+            "setAudioSourceType"
+        );
+        check(
+            engine_->registerAudioFrameObserver(this),
+            "registerAudioFrameObserver"
+        );
+        check(
+            engine_->enableAudioFrameCallback(
+                AudioFrameCallbackMethod::kRemoteUser,
+                AudioFormat{}
+            ),
             "enableAudioFrameCallback"
         );
         configure_video_encoding(encoding);
@@ -78,6 +103,16 @@ class VeRtcManager final : public NativeRtcManager,
     void enter_room(
         const RtcRoomJoinConfiguration& c
     ) override {
+        // Room tokens are scoped to the application that issued them.
+        if (app_id_ != c.app_id) {
+            close();
+            initialize_engine(
+                c.app_id,
+                initial_encoding_,
+                false
+            );
+        }
+
         room_ = engine_->createRTCRoom(c.room.c_str());
         require(room_ != nullptr, XMAX_RTC_ERROR, "VeRTC room creation failed");
         check(room_->setRTCRoomEventHandler(this), "setRTCRoomEventHandler");
@@ -132,8 +167,15 @@ class VeRtcManager final : public NativeRtcManager,
                                         ? VideoEncodePreference::kVideoEncodePreferenceQuality
                                         : VideoEncodePreference::kVideoEncodePreferenceFramerate;
         std::lock_guard lock(engine_mutex_);
-        check_active();
-        check(engine_->setVideoEncoderConfig(config), "setVideoEncoderConfig");
+        require(
+            engine_ != nullptr,
+            XMAX_INVALID_STATE,
+            "VeRTC engine is not initialized"
+        );
+        check(
+            engine_->setVideoEncoderConfig(config),
+            "setVideoEncoderConfig"
+        );
         check(
             engine_->setLocalVideoMirrorType(value.mirrored ? kMirrorTypeEncoder : kMirrorTypeNone),
             "setLocalVideoMirrorType"
@@ -190,11 +232,19 @@ class VeRtcManager final : public NativeRtcManager,
             frame.sei_data_size = metadata.size;
         }
         const auto result = engine_->pushExternalVideoFrame(frame);
-        // VeRTC can accept a frame even when its timestamp interval differs from the push interval.
-        if (result != kReturnStatusVideoTimeStampWarning)
-            check(result, "pushExternalVideoFrame");
         lock.unlock();
-        listener_.submitted(source, revision, metadata);
+        // VeRTC can accept a frame even when its timestamp interval differs from the push interval.
+        if (result != kReturnStatusVideoTimeStampWarning &&
+            !accepted_submission(
+                result,
+                "pushExternalVideoFrame"
+            ))
+            return;
+        listener_.submitted(
+            source,
+            revision,
+            metadata
+        );
     }
 
     /**
@@ -203,7 +253,7 @@ class VeRtcManager final : public NativeRtcManager,
     void push_external_audio_frame(
         const ExternalAudioPacket& source
     ) override {
-        std::lock_guard lock(engine_mutex_);
+        std::unique_lock lock(engine_mutex_);
         if (stopped_ || !sending_audio_)
             return;
         AudioFrameBuilder builder{};
@@ -217,7 +267,11 @@ class VeRtcManager final : public NativeRtcManager,
         require(frame != nullptr, XMAX_RTC_ERROR, "VeRTC PCM frame creation failed");
         const int result = engine_->pushExternalAudioFrame(frame);
         frame->release();
-        check(result, "pushExternalAudioFrame");
+        lock.unlock();
+        accepted_submission(
+            result,
+            "pushExternalAudioFrame"
+        );
     }
 
     /**
@@ -277,6 +331,39 @@ class VeRtcManager final : public NativeRtcManager,
     }
 
   private:
+
+    /**
+     * Passes temporary push failures to the stream and reports permanent errors to the room.
+     *
+     * @param[in] result The native frame submission result.
+     * @param[in] operation The name of the native push operation.
+     * @return Whether the transport accepted the frame.
+     * @throws Error with XMAX_RTC_ERROR for a temporary rejection.
+     */
+    bool accepted_submission(
+        int result,
+        const char* operation
+    ) {
+        if (result >= 0)
+            return true;
+
+        switch (result) {
+        case kReturnStatusFailure:
+        case kReturnStatusWrongState:
+        case kReturnStatusResourceOverflow:
+        case kReturnStatusAudioNoFrame:
+            throw Error(
+                XMAX_RTC_ERROR,
+                std::string(operation) + " failed (" + std::to_string(result) + ")"
+            );
+        default:
+            failed(
+                operation,
+                result
+            );
+            return false;
+        }
+    }
 
     /**
      * Propagates a terminal native error without exposing vendor diagnostics or credentials.
@@ -555,6 +642,16 @@ class VeRtcManager final : public NativeRtcManager,
         down.e2e_ms = s.e2e_delay;
         statistics(down);
     }
+
+    /**
+     * The application ID bound to the current Volcengine instance.
+     */
+    std::string app_id_;
+
+    /**
+     * The initial settings to restore if the session uses a different application ID.
+     */
+    VideoEncodingConfiguration initial_encoding_{};
 
     /**
      * Single Volcengine engine held until all callbacks have drained.

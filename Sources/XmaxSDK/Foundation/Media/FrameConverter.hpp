@@ -14,6 +14,16 @@
 namespace xmax::detail {
 
 /**
+ * Converts borrowed pixels directly into owned BGRA storage before the source planes are recycled.
+ *
+ * @param[in] source The pixel view with byte strides and accessible plane sizes.
+ * @return A packed BGRA frame with the source dimensions and timestamp.
+ */
+Frame bgra_frame(
+    const xmax_video_frame& source
+);
+
+/**
  * Converts or copies a supported frame to owned BGRA pixels.
  *
  * @param[in] source The valid source frame; its pixels must remain valid until this synchronous call

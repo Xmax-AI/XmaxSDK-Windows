@@ -10,6 +10,7 @@
 
 #pragma once
 #include "Service/Realtime/RealtimeSessionService.hpp"
+#include "Service/Realtime/RealtimeTiming.hpp"
 #include "Stream/StreamController.hpp"
 #include "Service/Realtime/RealtimeEventRelayService.hpp"
 #include <optional>
@@ -33,16 +34,20 @@ class XmaxRealtimeConnectionManager {
     );
 
     /**
-     * Validates RTC capability before allocating a server session to avoid creating billable resources
-     * without a backend.
+     * Creates the server session in parallel with native engine initialization.
+     * Both operations finish before room entry or rollback.
      *
-     * @param[in,out] stream The current realtime transport controller.
+     * @param[in,out] stream The allocated transport, initialized on the lifecycle thread.
+     * @param[in] encoding The uplink settings resolved during local preparation.
+     * @param[in] publish_audio Whether to prepare a custom audio track.
+     * @param[in,out] timing The startup measurements owned by the lifecycle thread.
      * @param[in] cancel The cooperative cancellation predicate.
-     *
-     * @return The validated server session owned by this controller.
      */
-    const RealtimeSession& create(
+    void create(
         StreamController& stream,
+        VideoEncodingConfiguration encoding,
+        bool publish_audio,
+        RealtimeTiming& timing,
         const Cancel& cancel
     );
 
@@ -57,19 +62,15 @@ class XmaxRealtimeConnectionManager {
      * Joins the RTC room assigned by the server session.
      *
      * @param[in,out] stream The current realtime transport controller.
-     * @param[in] format The baseline media encoding format.
      * @param[in] publish_audio Whether to publish a custom PCM track on join.
      * @param[in] callbacks The RTC frame and lifecycle callbacks.
      * @param[in] cancel The cooperative cancellation predicate.
-     * @param[in] canvas The model's generation canvas.
      */
     void join(
         StreamController& stream,
-        xmax_video_format format,
         bool publish_audio,
         RtcEventListener callbacks,
-        const Cancel& cancel,
-        xmax_video_format canvas
+        const Cancel& cancel
     );
 
     /** Observes HTTP heartbeat sends independently of room keepalives. */

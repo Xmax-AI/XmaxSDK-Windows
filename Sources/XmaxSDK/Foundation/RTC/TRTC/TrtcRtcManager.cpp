@@ -113,20 +113,36 @@ class TrtcRtcManager final : public NativeRtcManager,
     }
 
     /**
-     * Configures external capture and observation before the first join request.
+     * Prepares the TRTC engine and external inputs. TRTC uses the application ID at room entry.
+     *
+     * @param[in] encoding The initial uplink video settings.
      */
-    void initialize(
-        const RtcRoomJoinConfiguration&,
-        VideoEncodingConfiguration encoding
+    void initialize_engine(
+        const std::string&,
+        VideoEncodingConfiguration encoding,
+        bool
     ) override {
         cloud_ = getTRTCShareInstance();
-        require(cloud_ != nullptr, XMAX_RTC_ERROR, "TRTC engine creation failed");
+        require(
+            cloud_ != nullptr,
+            XMAX_RTC_ERROR,
+            "TRTC engine creation failed"
+        );
         cloud_->addCallback(this);
-        cloud_->setDefaultStreamRecvMode(false, false);
-        cloud_->enableCustomVideoCapture(TRTCVideoStreamTypeBig, true);
+        cloud_->setDefaultStreamRecvMode(
+            false,
+            false
+        );
+        cloud_->enableCustomVideoCapture(
+            TRTCVideoStreamTypeBig,
+            true
+        );
         cloud_->enableCustomAudioCapture(true);
         cloud_->setAudioPlayoutVolume(0);
-        check(cloud_->setAudioFrameCallback(this), "setAudioFrameCallback");
+        check(
+            cloud_->setAudioFrameCallback(this),
+            "setAudioFrameCallback"
+        );
         configure_video_encoding(encoding);
     }
 
@@ -192,7 +208,11 @@ class TrtcRtcManager final : public NativeRtcManager,
         params.minVideoBitrate = value.minimum_bitrate;
         params.enableAdjustRes = false;
         std::lock_guard lock(engine_mutex_);
-        check_active();
+        require(
+            cloud_ != nullptr,
+            XMAX_INVALID_STATE,
+            "TRTC engine is not initialized"
+        );
         mirrored_ = value.mirrored;
         cloud_->setVideoEncoderParam(params);
     }

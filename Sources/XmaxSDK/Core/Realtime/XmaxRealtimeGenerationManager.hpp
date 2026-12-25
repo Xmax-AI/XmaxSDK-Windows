@@ -50,6 +50,7 @@ class XmaxRealtimeGenerationManager {
      * @param[in] value The conditions for this generation.
      * @param[in] safety_check Whether to enable safety checks for this task.
      * @param[in] cancel The cooperative cancellation predicate.
+     * @param[in] deadline The absolute deadline shared by all stages of this generation request.
      * @param[in] on_start_sent Runs after a new start succeeds and before waiting for remote frames.
      */
     void start(
@@ -57,15 +58,43 @@ class XmaxRealtimeGenerationManager {
         const Context& value,
         bool safety_check,
         const Cancel& cancel,
+        Clock::time_point deadline,
         const std::function<void()>& on_start_sent = {}
     ) {
+        const auto check_startup = [&] {
+            require(
+                !cancel(),
+                XMAX_CANCELLED,
+                "Generation cancelled"
+            );
+            require(
+                Clock::now() < deadline,
+                XMAX_TIMEOUT,
+                "Realtime generation start timed out"
+            );
+        };
+
         interaction_.clear();
-        const auto deadline = Clock::now() + std::chrono::seconds(30);
-        stream.start(value.prompt, value.reference, value.face, safety_check, cancel, deadline);
-        if (on_start_sent && !cancel())
+        check_startup();
+        stream.start(
+            value.prompt,
+            value.reference,
+            value.face,
+            safety_check,
+            cancel,
+            deadline
+        );
+        check_startup();
+        if (on_start_sent) {
             on_start_sent();
-        stream.wait_remote(cancel, deadline);
-        require(!cancel(), XMAX_CANCELLED, "Generation cancelled");
+            check_startup();
+        }
+
+        stream.wait_remote(
+            cancel,
+            deadline
+        );
+        check_startup();
         context = value;
     }
 

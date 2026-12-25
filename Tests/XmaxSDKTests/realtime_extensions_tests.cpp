@@ -156,23 +156,32 @@ static void generation_safety_check() {
     }
 }
 
+/**
+ * Keeps the connection's media binding until a cancelled task invalidates it.
+ */
 static void generation_replacement() {
     auto rtc = std::make_shared<WaitingRtc>();
     auto http = std::make_shared<FakeHttp>();
     XmaxRealtimeManager manager(api(http), [rtc] { return rtc; });
     manager.prepare({640, 480, 30});
+    manager.local_media_listener([](auto) {});
     manager.connect(false);
+    const auto connected = rtc->callbacks.local_revision();
+    CHECK(connected != 0);
     auto old = std::async(std::launch::async, [&] {
         const auto value = context("old conditions");
         expect_error(XMAX_CANCELLED, [&] { manager.generate(&value); });
     });
     eventually([&] { return rtc->waits == 1; });
+    CHECK(rtc->callbacks.local_revision() == connected);
     const auto value = context("latest conditions");
     manager.generate(&value);
     CHECK(old.wait_for(5s) == std::future_status::ready);
     old.get();
     CHECK(manager.state_snapshot().state == XMAX_GENERATING);
     CHECK(rtc->joins == 1 && rtc->leaves == 0 && rtc->waits == 2);
+    const auto replacement = rtc->callbacks.local_revision();
+    CHECK(replacement != 0 && replacement != connected);
     CHECK(http->count("POST /session") == 1);
     auto pixels = video(1000000, 640, 480);
     auto input = pixels.view();
@@ -784,8 +793,11 @@ static void generation_frame_listeners() {
     controller.local_media_listener([local](xmax::media_frame frame) { local->add(std::move(frame)); });
     controller.prepare({640, 480, 30});
     controller.connect(controller.local_stream());
+    const auto connected = rtc->callbacks.local_revision();
+    CHECK(connected != 0);
     rtc->submit(video(), true);
     controller.start_generation(xmax::realtime_context{"test", {}});
+    CHECK(rtc->callbacks.local_revision() == connected);
     controller.remote_media_listener([remote](xmax::media_frame frame) { remote->add(std::move(frame)); });
     const auto task = controller.state().task_id;
     auto source = video();
@@ -1154,59 +1166,132 @@ static void full_video_statistics() {
 
 static void generation_startup_measurement() {
     auto now = Clock::time_point{};
-    RealtimeTiming timing([&] { return now; });
-    timing.begin();
-    now += 5ms;
-    timing.begin_session();
-    now += 3ms;
-    timing.finish_session();
-    timing.begin_join();
-    now += 2ms;
-    timing.finish_join();
-    timing.begin_publication();
-    CHECK(RealtimeTiming::published(timing.publication(), now + 1ms));
-    now += 1ms;
-    timing.begin_signal();
-    now += 4ms;
-    timing.finish_signal();
-    now += 1ms;
+    std::vector<xmax_realtime_timing> snapshots;
+    std::vector<xmax_result> errors;
+    RealtimeTiming timing(
+        [&] { return now; },
+        [&](const xmax_realtime_timing& snapshot, const Error* error) {
+            snapshots.push_back(snapshot);
+            if (error)
+                errors.push_back(error->code);
+        }
+    );
+    const auto requested_at = now;
+    now += 6ms;
+    timing.begin(requested_at);
+    CHECK(snapshots.size() == 1 && snapshots.front().total_ms == -1);
+    now += 69ms;
+    timing.record(RealtimeTiming::initialization);
+    now += 70ms;
+    timing.finish_initialization();
+    now += 50ms;
+    timing.record_session(120ms, false);
+    timing.record(RealtimeTiming::join);
+    now += 350ms;
+    timing.record(RealtimeTiming::publication);
+    now += 25ms;
+    timing.record(RealtimeTiming::submission);
+    now += 40ms;
+    timing.record(RealtimeTiming::subscription);
+    now += 100ms;
+    timing.record(RealtimeTiming::first_frame);
+    CHECK(snapshots.size() == 8 && snapshots.back().total_ms == -1);
+    CHECK(snapshots.back().first_frame_ms == -1 && snapshots.back().remote_stream_wait_ms == 100);
+    now += 400ms;
+    timing.ready();
+    now += 1s;
     timing.finish();
-    const auto completed = timing.snapshot();
-    CHECK(completed.session_ms == 3 && completed.rtc_join_ms == 2 && completed.publish_ms == 1);
-    CHECK(completed.first_frame_ms == 4 && completed.total_ms == 16);
-    now += 10s; // An existing connection's idle time must not leak into the next startup.
+    const auto completed = snapshots.back();
+    CHECK(snapshots.size() == 9);
+    CHECK(completed.local_stream_preparation_ms == 75 && completed.rtc_initialization_ms == 70);
+    CHECK(completed.session_ms == 120 && completed.rtc_join_ms == 350 && completed.publish_ms == 25);
+    CHECK(completed.start_signal_submission_ms == 40 && completed.remote_stream_wait_ms == 100);
+    CHECK(completed.first_frame_ms == 400 && completed.total_ms == 1110);
+    CHECK(snapshots.front().local_stream_preparation_ms == -1);
+    const auto count = snapshots.size();
+    timing.reset();
+    timing.reset();
+    CHECK(snapshots.size() == count + 1 && snapshots.back().total_ms == -1);
+    CHECK(snapshots.back().session_ms == -1 && snapshots.back().local_stream_preparation_ms == -1);
+
+    // Remaining camera warmup belongs to publication, after room entry.
     timing.begin();
-    timing.begin_signal();
+    timing.record(RealtimeTiming::initialization);
+    now += 70ms;
+    timing.finish_initialization();
+    timing.record_session(30ms, false);
+    timing.record(RealtimeTiming::join);
+    timing.record(RealtimeTiming::preparation);
+    timing.record(RealtimeTiming::initialization);
+    timing.record(RealtimeTiming::session);
+    now += 10ms;
+    timing.record(RealtimeTiming::publication);
+    now += 20ms;
+    timing.finish();
+    CHECK(timing.snapshot().rtc_initialization_ms == 70 && timing.snapshot().session_ms == 30);
+    CHECK(timing.snapshot().rtc_join_ms == 10 && timing.snapshot().publish_ms == 20);
+    CHECK(timing.snapshot().total_ms == 100);
+
+    // An early session failure keeps the request's own elapsed time while RTC finishes.
+    timing.begin();
+    timing.record(RealtimeTiming::initialization);
+    now += 80ms;
+    timing.finish_initialization();
+    timing.record_session(15ms, true);
+    timing.failure(Error(XMAX_SESSION_ERROR, "invalid credentials"));
+    CHECK(timing.snapshot().rtc_initialization_ms == 80 && timing.snapshot().session_ms == 15);
+    CHECK(timing.snapshot().rtc_join_ms == -1 && timing.snapshot().total_ms == 80);
+    CHECK(errors == std::vector<xmax_result>{XMAX_SESSION_ERROR});
+    errors.clear();
+
+    now += 10s;
+    timing.begin();
+    timing.record(RealtimeTiming::submission);
     now += 7ms;
-    timing.finish_signal();
     timing.finish();
     CHECK(timing.snapshot().total_ms == 7 && timing.snapshot().session_ms == -1);
     CHECK(timing.snapshot().rtc_join_ms == -1 && timing.snapshot().publish_ms == -1);
     timing.begin();
-    CHECK(!timing.failure(Error(XMAX_CANCELLED, "superseded")));
-    timing.begin_session();
+    timing.failure(Error(XMAX_CANCELLED, "superseded"));
+    CHECK(errors.empty() && snapshots.back().total_ms == -1);
+    timing.begin();
+    timing.record(RealtimeTiming::session);
     now += 2ms;
-    timing.finish_session();
+    timing.record(RealtimeTiming::join);
     now += 1ms;
-    const auto failed = timing.failure(Error(XMAX_RTC_ERROR, "join failed"));
-    CHECK(failed && failed->code == XMAX_RTC_ERROR && failed->session_ms == 2 && failed->total_ms == 3);
-    CHECK(failed->rtc_join_ms == -1 && failed->first_frame_ms == -1);
-    CHECK(!timing.failure(Error(XMAX_RTC_ERROR, "duplicate")));
+    timing.failure(Error(XMAX_RTC_ERROR, "join failed"));
+    const auto failed = snapshots.back();
+    CHECK(failed.session_ms == 2 && failed.total_ms == 3 && failed.rtc_join_ms == 1);
+    CHECK(failed.first_frame_ms == -1 && failed.publish_ms == -1);
+    timing.failure(Error(XMAX_RTC_ERROR, "duplicate"));
+    CHECK(errors == std::vector<xmax_result>{XMAX_RTC_ERROR});
 
     auto rtc = std::make_shared<FakeRtc>();
     XmaxRealtimeManager sdk(api(), [rtc] { return rtc; });
     sdk.prepare({640, 480, 30});
     sdk.connect(false);
+    xmax_event_info info{};
+    while (sdk.poll(info))
+        CHECK(info.event.type != XMAX_EVENT_TIMING);
     sdk.start("first", "", false, false);
-    xmax_event event{};
-    bool received = false;
-    while (sdk.poll(event))
-        if (event.type == XMAX_EVENT_TIMING) {
-            CHECK(event.session_ms == -1 && event.rtc_join_ms == -1 && event.publish_ms == -1);
-            CHECK(event.total_ms >= event.first_frame_ms && event.state == XMAX_GENERATING);
-            received = true;
-        }
-    CHECK(received);
+    unsigned finished = 0;
+    while (sdk.poll(info)) {
+        if (info.event.type != XMAX_EVENT_TIMING)
+            continue;
+        const auto& event = info.event;
+        CHECK(event.session_ms == -1 && event.rtc_join_ms == -1 && event.publish_ms == -1);
+        CHECK(info.timing.rtc_initialization_ms == -1 && info.timing.total_ms == event.total_ms);
+        if (event.total_ms < 0)
+            continue;
+        CHECK(info.timing.local_stream_preparation_ms >= 0 && info.timing.start_signal_submission_ms >= 0);
+        CHECK(info.timing.remote_stream_wait_ms >= 0 && info.timing.first_frame_ms >= 0);
+        CHECK(event.total_ms >= event.first_frame_ms && event.state == XMAX_GENERATING);
+        ++finished;
+    }
+    CHECK(finished == 1);
+    sdk.update("updated", "", false);
+    while (sdk.poll(info))
+        CHECK(info.event.type != XMAX_EVENT_TIMING);
 }
 
 static void quality_format_and_effect_contracts() {
@@ -1223,14 +1308,18 @@ static void quality_format_and_effect_contracts() {
     CHECK(policy.observe(4, 2, 2, [](int level) { return level == 5; }) == 5);
     auto rtc = std::make_shared<FakeRtc>();
     StreamController stream([rtc] { return rtc; });
+    const auto video_settings = stream.prepare(xmax::RtcProvider::agora, {1920, 1080, 30});
     stream.allocate();
-    stream.join({"a", "r", "u", "t", "b"}, {1920, 1080, 30}, false, {}, [] { return false; });
+    stream.initialize_engine(video_settings, false);
+    stream.join({"a", "r", "u", "t", "b"}, false, {}, [] { return false; });
     CHECK(rtc->encoding.minimum_bitrate == 500); // The existing Windows default remains intentional.
     stream.start("camera", "", false, true, [] { return false; });
     CHECK(!json::parse(rtc->messages.back())["params"].contains("padding"));
     stream.stop();
+    const auto external_settings = stream.prepare(xmax::RtcProvider::agora, {640, 480, 30}, {1920, 1024, 30});
     stream.allocate();
-    stream.join({"a", "r", "u", "t", "b"}, {640, 480, 30}, false, {}, [] { return false; }, {1920, 1024, 30});
+    stream.initialize_engine(external_settings, false);
+    stream.join({"a", "r", "u", "t", "b"}, false, {}, [] { return false; });
     stream.start("external", "", false, true, [] { return false; });
     CHECK(json::parse(rtc->messages.back())["params"]["padding"] == "contain");
 

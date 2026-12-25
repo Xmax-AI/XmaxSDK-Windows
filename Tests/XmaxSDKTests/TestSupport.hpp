@@ -56,7 +56,7 @@ struct FakeHttp : Http {
         if (method == "POST") {
             json value{{"sessionUid", "session-1"},
                        {"modelExtra",
-                        {{"rtc_app_id", realtime_rtc_app_id},
+                        {{"rtc_app_id", agora_app_id},
                          {"room_id", "room"},
                          {"rtc_user_id", "user"},
                          {"room_token", "token"},
@@ -78,6 +78,9 @@ struct FakeHttp : Http {
     }
 };
 struct FakeRtc : RtcManaging {
+    void initialize_engine(const std::string&, VideoEncodingConfiguration config, bool) override {
+        encoding = config;
+    }
     xmax::RtcProvider provider() const noexcept override { return xmax::RtcProvider::agora; }
     std::atomic<int> joins{0}, leaves{0}, pushes{0};
     std::atomic<bool> joined{false}, block_join{false};
@@ -97,16 +100,17 @@ struct FakeRtc : RtcManaging {
         std::lock_guard<std::mutex> lock(mutex);
         audio_packets.push_back(packet);
     }
-    void join_room(const RtcRoomJoinConfiguration&, VideoEncodingConfiguration config, bool publish_audio, RtcEventListener cb,
+    void join_room(const RtcRoomJoinConfiguration&, bool publish_audio, RtcEventListener cb,
               const Cancel& cancel) override {
         callbacks = std::move(cb);
-        encoding = config;
         audio_published = publish_audio;
         ++joins;
         joined = true;
         while (block_join && !cancel())
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         require(!cancel(), XMAX_CANCELLED, "Join cancelled");
+        if (callbacks.publishing)
+            callbacks.publishing();
     }
     void send_room_message(const std::string& s) override {
         std::optional<json> message;

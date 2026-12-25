@@ -103,36 +103,41 @@ void convert_yuv_rows(const uint8_t* y0, const uint8_t* y1, const uint8_t* u, co
 Frame bgra_frame(
     const Frame& source
 ) {
-    if (source.format == XMAX_BGRA) {
-        auto result = Frame::copy(source.view());
-        result.color_primaries = source.color_primaries;
-        result.color_transfer = source.color_transfer;
-        result.presentation_mirrored = source.presentation_mirrored;
-        return result;
-    }
+    auto result = bgra_frame(source.view());
+    result.color_primaries = source.color_primaries;
+    result.color_transfer = source.color_transfer;
+    result.presentation_mirrored = source.presentation_mirrored;
+    return result;
+}
 
-    validate_frame(source.view());
+/**
+ * Reads each pair of rows using the decoder's original plane strides.
+ */
+Frame bgra_frame(
+    const xmax_video_frame& source
+) {
+    if (source.pixel_format == XMAX_BGRA)
+        return Frame::copy(source);
+
+    validate_frame(source);
 
     Frame result;
     result.width = source.width;
     result.height = source.height;
     result.timestamp_us = source.timestamp_us;
-    result.presentation_mirrored = source.presentation_mirrored;
-    result.color_primaries = source.color_primaries;
-    result.color_transfer = source.color_transfer;
     result.strides[0] = size_t(result.width) * 4;
     result.planes[0].resize(result.strides[0] * result.height);
 
     for (uint32_t y = 0; y < source.height; y += 2) {
-        const auto* y0 = source.planes[0].data() + y * source.strides[0];
+        const auto* y0 = source.planes[0] + y * source.strides[0];
         const auto* y1 = y0 + source.strides[0];
-        const auto* u = source.planes[1].data() + y / 2 * source.strides[1];
+        const auto* u = source.planes[1] + y / 2 * source.strides[1];
         auto* output0 = result.planes[0].data() + y * result.strides[0];
         auto* output1 = output0 + result.strides[0];
-        if (source.format == XMAX_NV12)
+        if (source.pixel_format == XMAX_NV12)
             convert_yuv_rows<true>(y0, y1, u, nullptr, output0, output1, source.width);
         else
-            convert_yuv_rows<false>(y0, y1, u, source.planes[2].data() + y / 2 * source.strides[2],
+            convert_yuv_rows<false>(y0, y1, u, source.planes[2] + y / 2 * source.strides[2],
                                      output0, output1, source.width);
     }
 

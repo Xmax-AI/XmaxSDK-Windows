@@ -99,6 +99,7 @@ xmax_module(xmax_service
   Service/Media/MediaService.cpp
   Service/Network/Config.cpp
   Service/Network/ApiService.cpp
+  Service/Realtime/RealtimeTiming.cpp
   Service/Realtime/RealtimeSessionService.cpp
   Service/Realtime/RealtimeSessionHeartbeat.cpp
   Service/Realtime/RealtimeEventRelayService.cpp

@@ -58,7 +58,12 @@ enum class LogCategory {
     /**
      * Device and system-permission diagnostics.
      */
-    Permission
+    Permission,
+
+    /**
+     * Generation startup performance summaries.
+     */
+    Timing
 };
 
 /**

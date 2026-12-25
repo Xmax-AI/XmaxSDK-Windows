@@ -99,6 +99,8 @@ const char* category_name(
         return "Interaction";
     case LogCategory::Permission:
         return "Permission";
+    case LogCategory::Timing:
+        return "Timing";
     }
     return "Realtime";
 }

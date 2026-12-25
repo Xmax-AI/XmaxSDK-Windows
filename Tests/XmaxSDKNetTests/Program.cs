@@ -510,6 +510,54 @@ try
         await realtime.DisposeAsync();
         Check(finalSource.StopCount == 1, "disposal stops source delivery");
     });
+    await Test("generation timing maps all eight stages and replays the latest snapshot", async () =>
+    {
+        var native = new xmax_event_info
+        {
+            struct_size = (uint)Marshal.SizeOf<xmax_event_info>(),
+            @event = new()
+            {
+                type = (int)RealtimeEventType.Timing, session_ms = 120, rtc_join_ms = 350,
+                publish_ms = 25, first_frame_ms = 400, total_ms = 1180
+            },
+            timing = new()
+            {
+                session_ms = 120, rtc_join_ms = 350, publish_ms = 25, first_frame_ms = 400,
+                rtc_initialization_ms = 70, local_stream_preparation_ms = 75,
+                start_signal_submission_ms = 40, remote_stream_wait_ms = 100, total_ms = 1180
+            }
+        };
+        Check(RealtimeEvent.From(native).Timing == new RealtimeLaunchTiming(120, 350, 25, 400, 1180)
+        {
+            RtcInitializationMilliseconds = 70, LocalStreamPreparationMilliseconds = 75,
+            StartSignalSubmissionMilliseconds = 40, RemoteStreamWaitMilliseconds = 100
+        }, "all native timing fields reach the typed snapshot");
+        native.struct_size = (uint)Marshal.OffsetOf<xmax_event_info>("timing").ToInt32();
+        Check(RealtimeEvent.From(native).Timing == new RealtimeLaunchTiming(120, 350, 25, 400, 1180),
+            "older runtimes leave new fields unavailable");
+
+        using var client = new XmaxClient();
+        await using var realtime = client.CreateRealtimeManager();
+        var stream = await realtime.CreateExternalVideoStreamAsync(new ExternalTestSource());
+        var final = new TaskCompletionSource<RealtimeLaunchTiming>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int reports = 0;
+        await realtime.SetLaunchTimingListenerAsync(snapshot =>
+        {
+            Interlocked.Increment(ref reports);
+            if (snapshot.TotalMilliseconds.HasValue)
+                final.TrySetResult(snapshot);
+        });
+        Check(reports == 1 && !final.Task.IsCompleted, "registration replays the empty snapshot");
+        await ThrowsAsync<XmaxException>(() => realtime.ConnectAsync(stream));
+        await ThrowsAsync<XmaxException>(() => realtime.StartGenerationAsync(stream, new("offline test")));
+        var failed = await final.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Check(reports == 3 && failed.LocalStreamPreparationMilliseconds >= 0 && failed.SessionMilliseconds is null,
+            "only generation reports a fresh snapshot and the failed preparation interval");
+        RealtimeLaunchTiming? replay = null;
+        await realtime.SetLaunchTimingListenerAsync(value => replay = value);
+        Check(replay == failed, "replacement replays the latest snapshot");
+        await realtime.SetLaunchTimingListenerAsync(null);
+    });
     await Test("stream ownership, downlink sizing and typed listener registration", async () =>
     {
         using var client = new XmaxClient();

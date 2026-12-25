@@ -19,6 +19,8 @@ namespace xmax::detail {
  * Validates the server-session response and extracts session and RTC connection information.
  *
  * @param[in] payload The session response's data object, containing required session and RTC fields.
+ * @param[in] provider The RTC provider selected for the session.
+ * @param[in] explicitly_requested Whether the client explicitly requested this provider.
  *
  * @return A session record with its server identifier and validated RTC information.
  */

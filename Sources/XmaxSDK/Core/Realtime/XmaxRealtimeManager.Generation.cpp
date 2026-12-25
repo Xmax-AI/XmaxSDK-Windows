@@ -22,6 +22,7 @@ using Scope = Lifecycle::TerminationScope;
  *
  * @param[in] context The prompt, reference image, and face-restoration conditions for this generation.
  * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
+ * @param[in] token Guards the operation and carries the deadline for a new generation.
  * @param[in] safety_check Overrides the environment default for a new task only.
  *
  * @return True when a new task reached its first result; false when existing conditions were updated.
@@ -29,6 +30,7 @@ using Scope = Lifecycle::TerminationScope;
 bool XmaxRealtimeManager::generate_impl(
     const Context& context,
     const Cancel& cancel,
+    const Lifecycle::Token& token,
     std::optional<bool> safety_check
 ) {
     if (lifecycle_.state() == XMAX_GENERATING) {
@@ -45,28 +47,39 @@ bool XmaxRealtimeManager::generate_impl(
         "No realtime connection is active"
     );
 
-    timing_.begin_signal();
-    render_.trajectory.clear();
+    token.ensure_current();
     const auto epoch = lifecycle_.epoch();
-    render_.bind(epoch);
+    render_.begin_generation(epoch);
+    token.ensure_current();
+
+    timing_.record(RealtimeTiming::submission);
     generation_.start(
         stream_,
         context,
         safety_check.value_or(api_->config().environment == XMAX_ENVIRONMENT_CHINA),
         cancel,
+        token.deadline(),
         [this] {
+            timing_.record(RealtimeTiming::subscription);
             if (auto* file = media_.file())
                 file->play();
         }
     );
-    render_.wait_displayable_result(epoch, cancel);
+
+    timing_.record(RealtimeTiming::first_frame);
+    render_.wait_displayable_result(
+        epoch,
+        token.deadline(),
+        cancel
+    );
+    token.ensure_current();
+    timing_.ready();
     require(
         !cancel(),
         XMAX_CANCELLED,
         "Operation cancelled"
     );
     stream_.activate_result_audio();
-    timing_.finish_signal();
     return true;
 }
 
@@ -162,6 +175,7 @@ uint64_t XmaxRealtimeManager::request_generation(
     bool update_only,
     std::optional<bool> safety_check
 ) {
+    const auto requested_at = Clock::now();
     require(!local_revision || local_revision == local_stream_revision(),
             XMAX_INVALID_STATE, "The local media stream has been replaced");
     require(!caller_cancelled || !caller_cancelled(), XMAX_CANCELLED, "Generation cancelled");
@@ -175,7 +189,7 @@ uint64_t XmaxRealtimeManager::request_generation(
         OperationKind::Generation,
         [this, incoming = std::move(context), microphone, local_revision, face_restoration, safety_check,
          connect_if_needed, caller_cancelled = std::move(caller_cancelled), update_only,
-         &remote_revision](const Lifecycle::Token& token) {
+         requested_at, &remote_revision](const Lifecycle::Token& token) {
             const auto cancel = [operation_cancelled = token.cancellation(), caller_cancelled] {
                 return operation_cancelled() || (caller_cancelled && caller_cancelled());
             };
@@ -199,21 +213,27 @@ uint64_t XmaxRealtimeManager::request_generation(
             if (face_restoration)
                 value.face = *face_restoration;
             const auto previous_context = generation_.context;
-            const auto measures_startup = state != XMAX_GENERATING;
-            if (measures_startup) {
+            if (state != XMAX_GENERATING) {
                 token.failure_scope(Scope::Connection);
-                timing_.begin();
+                token.begin_generation(requested_at);
+                timing_.begin(requested_at);
             }
+
             try {
                 if (needs_connection) {
                     connect_impl(
                         cancel,
-                        lifecycle_.epoch(),
+                        token,
                         microphone
                     );
                     change_state(XMAX_CONNECTED);
                 }
-                const auto started = generate_impl(value, cancel, safety_check);
+                const auto started = generate_impl(
+                    value,
+                    cancel,
+                    token,
+                    safety_check
+                );
                 token.ensure_current();
                 require(!cancel(), XMAX_CANCELLED, "Generation cancelled");
                 remote_revision = lifecycle_.epoch() + 1;
@@ -221,28 +241,12 @@ uint64_t XmaxRealtimeManager::request_generation(
                     XMAX_GENERATING,
                     token,
                     [this, started] {
-                        if (started) {
+                        if (started)
                             timing_.finish();
-                            emit_timing(timing_.snapshot());
-                        }
                     }
                 );
             } catch (...) {
                 generation_.context = previous_context;
-                if (measures_startup) {
-                    try {
-                        throw;
-                    } catch (const Error& error) {
-                        if (const auto timing = timing_.failure(error))
-                            emit_timing(*timing);
-                    } catch (...) {
-                        if (const auto timing = timing_.failure(Error(
-                                XMAX_INTERNAL_ERROR,
-                                "Generation startup failed"
-                            )))
-                            emit_timing(*timing);
-                    }
-                }
                 throw;
             }
         }

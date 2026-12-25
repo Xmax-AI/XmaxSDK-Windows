@@ -20,23 +20,55 @@ XmaxRealtimeConnectionManager::XmaxRealtimeConnectionManager(
     : service_(api), relay_(std::move(api)) {
 }
 
-const RealtimeSession& XmaxRealtimeConnectionManager::create(
+void XmaxRealtimeConnectionManager::create(
     StreamController& stream,
+    VideoEncodingConfiguration encoding,
+    bool publish_audio,
+    RealtimeTiming& timing,
     const Cancel& cancel
 ) {
-    stream.allocate();
-    started_at_ = Clock::now();
     heartbeat_started_ = false;
-    return service_.create(cancel);
+    std::exception_ptr session_error;
+    auto session = std::async(
+        std::launch::async,
+        [this, &cancel, &session_error] {
+            started_at_ = Clock::now();
+            try {
+                service_.create(cancel);
+            } catch (...) {
+                session_error = std::current_exception();
+            }
+            return Clock::now() - *started_at_;
+        }
+    );
+
+    // Drain the request before rollback, keeping each branch's own completion time.
+    std::exception_ptr engine_error;
+    try {
+        stream.initialize_engine(
+            encoding,
+            publish_audio
+        );
+    } catch (...) {
+        engine_error = std::current_exception();
+    }
+    timing.finish_initialization();
+    const auto duration = session.get();
+    timing.record_session(
+        duration,
+        !engine_error && session_error
+    );
+    if (engine_error)
+        std::rethrow_exception(engine_error);
+    if (session_error)
+        std::rethrow_exception(session_error);
 }
 
 void XmaxRealtimeConnectionManager::join(
     StreamController& stream,
-    xmax_video_format format,
     bool publish_audio,
     RtcEventListener callbacks,
-    const Cancel& cancel,
-    xmax_video_format canvas
+    const Cancel& cancel
 ) {
     stream.event_relay(
         [relay = relay_, session = service_.active()](const json& message, const Cancel& cancelled) {
@@ -51,11 +83,9 @@ void XmaxRealtimeConnectionManager::join(
     callbacks.credentials_required = service_.bind_credentials(stream.credential_updater());
     stream.join(
         service_.active().room,
-        format,
         publish_audio,
         std::move(callbacks),
-        cancel,
-        canvas
+        cancel
     );
 }
 

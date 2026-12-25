@@ -10,308 +10,251 @@
 
 #pragma once
 #include "Foundation/Common.hpp"
-#include <algorithm>
+#include "Foundation/RTC/RtcRemoteVideoTiming.hpp"
 #include <optional>
-#include "Foundation/Text/Utf8.hpp"
-#include "Foundation/Logging/XmaxLogger.hpp"
+#include <vector>
 
 namespace xmax::detail {
 
 /**
- * Tracks session creation, RTC join, local publication, and first-result startup durations. Lifecycle code
- * updates stages; RTC callbacks atomically update their publication revision only.
+ * Measures generation startup on the lifecycle thread. Session creation can overlap
+ * engine initialization. Total time is measured directly from request to readiness.
  */
 class RealtimeTiming {
 
   public:
 
     /**
-     * A single publication record shared between RTC callbacks and lifecycle execution.
+     * A duration field and its localized performance log labels.
      */
-    struct Publication {
+    struct Stage {
 
         /**
-         * The first actual publication time in monotonic microseconds; -1 until notified.
+         * The public metric updated when this stage ends.
          */
-        std::atomic<int64_t> first_us{-1};
+        double xmax_realtime_timing::*field;
 
         /**
-         * The start of local frame delivery in monotonic microseconds; -1 until started.
+         * The Chinese performance log label.
          */
-        int64_t started_us = -1;
+        const char* chinese;
+
+        /**
+         * The English performance log label.
+         */
+        const char* english;
     };
 
     /**
-     * The injectable monotonic clock used to measure stage durations.
+     * Creates the server session and obtains room credentials.
      */
-    using Now = std::function<Clock::time_point()>;
+    static constexpr Stage session{&xmax_realtime_timing::session_ms, "创建会话", "Session Creation"};
 
     /**
-     * Retains a monotonic clock whose readings use one time base.
+     * Loads the RTC adapter and initializes the native engine.
+     */
+    static constexpr Stage initialization{
+        &xmax_realtime_timing::rtc_initialization_ms, "初始化 RTC", "RTC Initialization"
+    };
+
+    /**
+     * Prepares local tracks, encoding and generation settings.
+     */
+    static constexpr Stage preparation{
+        &xmax_realtime_timing::local_stream_preparation_ms, "准备本地流", "Local Stream Preparation"
+    };
+
+    /**
+     * Waits for the RTC provider to confirm room entry.
+     */
+    static constexpr Stage join{&xmax_realtime_timing::rtc_join_ms, "RTC 入房", "RTC Room Join"};
+
+    /**
+     * Publishes the prepared tracks and enables local delivery.
+     */
+    static constexpr Stage publication{&xmax_realtime_timing::publish_ms, "发布本地流", "Local Stream Publication"};
+
+    /**
+     * Submits the generation command through the first successful send.
+     */
+    static constexpr Stage submission{
+        &xmax_realtime_timing::start_signal_submission_ms, "提交开始信令", "Start Signal Submission"
+    };
+
+    /**
+     * Waits for the result publisher and binds its video subscription.
+     */
+    static constexpr Stage subscription{
+        &xmax_realtime_timing::remote_stream_wait_ms, "订阅远端流", "Remote Stream Subscription"
+    };
+
+    /**
+     * Waits for the first displayable result of the requested task.
+     */
+    static constexpr Stage first_frame{
+        &xmax_realtime_timing::first_frame_ms, "首帧到达", "First Frame Arrival"
+    };
+
+    /**
+     * Retains a monotonic clock and an optional receiver for immutable snapshot copies.
      *
-     * @param[in] now The monotonic clock callable, safe to invoke on the lifecycle thread.
+     * @param[in] now The clock shared by all stages.
+     * @param[in] listener Receives each new snapshot on the lifecycle thread.
      */
     explicit RealtimeTiming(
-        Now now = [] { return Clock::now(); }
-    )
-        : now_(std::move(now)) {
-    }
+        std::function<Clock::time_point()> now = Clock::now,
+        std::function<void(const xmax_realtime_timing&, const Error*)> listener = {}
+    );
 
     /**
-     * Starts a generation-startup measurement and clears previous stage values.
-     */
-    void begin() {
-        started_ = now_();
-        measuring_ = true;
-        snapshot_ = {};
-        snapshot_.struct_size = sizeof(snapshot_);
-        snapshot_.type = XMAX_EVENT_TIMING;
-        snapshot_.session_ms = snapshot_.rtc_join_ms = snapshot_.publish_ms = snapshot_.first_frame_ms =
-            snapshot_.total_ms = -1;
-        publication_.reset();
-    }
-
-    /**
-     * Records the start of session creation independently of the total startup measurement.
-     */
-    void begin_session() {
-        session_started_ = now_();
-    }
-
-    /**
-     * Records completion of server-session creation.
-     */
-    void finish_session() {
-        snapshot_.session_ms = elapsed(
-            session_started_,
-            now_()
-        );
-    }
-
-    /**
-     * Starts RTC join timing and allocates a publication revision.
-     */
-    void begin_join() {
-        joining_ = now_();
-        publication_ = std::make_shared<Publication>();
-    }
-
-    /**
-     * Starts local frame delivery timing for the first actual publication.
-     */
-    void begin_publication() {
-        if (publication_)
-            publication_->started_us = microseconds(now_());
-    }
-
-    /**
-     * Records completion of RTC join and local delivery setup.
-     */
-    void finish_join() {
-        snapshot_.rtc_join_ms = elapsed(
-            joining_,
-            now_()
-        );
-    }
-
-    /**
-     * Starts timing generation signaling and the task's first result frame.
-     */
-    void begin_signal() {
-        signalling_ = now_();
-    }
-
-    /**
-     * Records first-result duration and merges publication notifications.
-     */
-    void finish_signal() {
-        const auto now = now_();
-        snapshot_.first_frame_ms = elapsed(
-            signalling_,
-            now
-        );
-        update_publication();
-    }
-
-    /**
-     * Finishes total startup timing after the generating state has been committed.
-     */
-    void finish() {
-        if (measuring_)
-            snapshot_.total_ms = elapsed(
-                started_,
-                now_()
-            );
-        measuring_ = false;
-    }
-
-    /**
-     * Returns an incomplete startup snapshot for a real failure, preserving completed stage durations.
+     * Begins a new request in local preparation.
      *
-     * @param[in] error The startup failure; cancellation produces no failure snapshot.
-     *
-     * @return The failure snapshot, or no value if no startup is active or the request was cancelled.
+     * @param[in] requested_at Request entry time, defaulting to the current clock.
      */
-    std::optional<xmax_event> failure(
+    void begin(
+        std::optional<Clock::time_point> requested_at = std::nullopt
+    );
+
+    /**
+     * Clears measurements from a replaced local source and notifies observers if needed.
+     */
+    void reset();
+
+    /**
+     * Starts the next stage. Completed stages cannot be entered again.
+     *
+     * @param[in] next The stage about to run.
+     */
+    void record(
+        Stage next
+    );
+
+    /**
+     * Ends engine initialization without counting the subsequent wait for credentials.
+     */
+    void finish_initialization();
+
+    /**
+     * Publishes the independent duration measured by the session request on the worker.
+     *
+     * @param[in] elapsed Time from request startup through response validation or failure.
+     * @param[in] failed Whether session creation is the cause of startup failure.
+     */
+    void record_session(
+        Clock::duration elapsed,
+        bool failed
+    );
+
+    /**
+     * Creates a room-specific observer so callbacks from a released room cannot affect a new one.
+     */
+    std::shared_ptr<RtcRemoteVideoTiming> bind_remote() {
+        remote_ = std::make_shared<RtcRemoteVideoTiming>();
+        return remote_;
+    }
+
+    /**
+     * Freezes the readiness timestamp before state callbacks and audio setup.
+     */
+    void ready();
+
+    /**
+     * Publishes the final snapshot once generation has been committed.
+     */
+    void finish();
+
+    /**
+     * Reports the elapsed time and active stage on failure. Cancellation retains partial results.
+     *
+     * @param[in] error The error that interrupted startup.
+     */
+    void failure(
         const Error& error
-    ) {
-        if (!measuring_ || error.code == XMAX_CANCELLED)
-            return {};
-        measuring_ = false;
-        snapshot_.code = error.code;
-        copy_utf8(
-            snapshot_.message,
-            sizeof(snapshot_.message),
-            XmaxLogger::redact(error.what())
-        );
-        snapshot_.total_ms = elapsed(
-            started_,
-            now_()
-        );
+    );
+
+    /**
+     * Discards a cancelled attempt without reporting a startup failure.
+     */
+    void cancel();
+
+    /**
+     * Returns a copy of the measured stages. Negative durations indicate unavailable values.
+     */
+    xmax_realtime_timing snapshot() const {
         return snapshot_;
-    }
-
-    /**
-     * Returns the publication revision retained by this connection's RTC callbacks.
-     */
-    std::shared_ptr<Publication> publication() const {
-        return publication_;
-    }
-
-    /**
-     * Atomically records the first publication notification without overwriting its timestamp.
-     *
-     * @param[in] publication The publication revision retained when the callback was created.
-     * @param[in] at The notification's monotonic timestamp.
-     *
-     * @return True for the first notification of this revision.
-     */
-    static bool published(
-        const std::shared_ptr<Publication>& publication,
-        Clock::time_point at
-    ) {
-        if (!publication)
-            return false;
-
-        int64_t missing = -1;
-        return publication->first_us.compare_exchange_strong(
-            missing,
-            microseconds(at)
-        );
-    }
-
-    /**
-     * Merges first-publication timing for the current revision and rejects earlier connections.
-     *
-     * @param[in] publication The publication revision to check.
-     *
-     * @return True when a valid publication duration was newly recorded.
-     */
-    bool update_publication(
-        const std::shared_ptr<Publication>& publication
-    ) {
-        if (publication != publication_ || snapshot_.publish_ms >= 0)
-            return false;
-        return update_publication();
-    }
-
-    /**
-     * Returns stage durations in milliseconds; unfinished stages are -1.
-     */
-    xmax_event snapshot() const {
-        return snapshot_;
-    }
-
-    /**
-     * Releases the publication revision so old RTC callbacks cannot affect later connection timing.
-     */
-    void reset_publication() {
-        publication_.reset();
     }
 
   private:
 
     /**
-     * The monotonic clock used for timing.
+     * Initializes all measurements to unavailable and clears the log order.
      */
-    Now now_;
+    void clear();
 
     /**
-     * The current connection's start time.
-     */
-    Clock::time_point started_{};
-
-    /**
-     * The session creation start time, independent of an already-connected generation request.
-     */
-    Clock::time_point session_started_{};
-
-    /**
-     * Whether a generation startup is still being measured.
-     */
-    bool measuring_ = false;
-
-    /**
-     * The RTC join start time.
-     */
-    Clock::time_point joining_{};
-
-    /**
-     * The current generation signaling start time.
-     */
-    Clock::time_point signalling_{};
-
-    /**
-     * The latest stage-duration snapshot.
-     */
-    xmax_event snapshot_{};
-
-    /**
-     * The current connection's publication notification record.
-     */
-    std::shared_ptr<Publication> publication_;
-
-    /**
-     * Converts a monotonic timestamp to microseconds for atomic cross-thread notification.
+     * Stores a stage once and optionally publishes the updated snapshot.
      *
-     * @param[in] at The monotonic timestamp.
-     *
-     * @return The microseconds elapsed since the monotonic clock's epoch.
+     * @param[in] stage The completed stage.
+     * @param[in] elapsed The duration measured for the stage.
+     * @param[in] notify Whether to emit an intermediate snapshot.
      */
-    static int64_t microseconds(
-        Clock::time_point at
-    ) {
-        return std::chrono::duration_cast<std::chrono::microseconds>(at.time_since_epoch()).count();
-    }
+    void measure(
+        Stage stage,
+        Clock::duration elapsed,
+        bool notify
+    );
 
     /**
-     * Calculates a nonnegative stage duration.
-     *
-     * @param[in] begin The stage start time.
-     * @param[in] end The stage completion time.
-     *
-     * @return The nonnegative duration, in milliseconds.
+     * Completes the timeline and emits one localized performance summary.
      */
-    static double elapsed(
-        Clock::time_point begin,
-        Clock::time_point end
-    ) {
-        return std::max(0.0, std::chrono::duration<double, std::milli>(end - begin).count());
-    }
+    void complete(
+        Clock::time_point end,
+        const Error* error = nullptr
+    );
 
     /**
-     * Merges a received first-publication notification when its start time is known.
-     *
-     * @return True if a valid publication duration was recorded.
+     * The monotonic clock used to timestamp every transition.
      */
-    bool update_publication() {
-        if (!publication_ || publication_->started_us < 0)
-            return false;
-        const auto first = publication_->first_us.load();
-        if (first < 0)
-            return false;
-        snapshot_.publish_ms = std::max(0.0, double(first - publication_->started_us) / 1000);
-        return true;
-    }
+    std::function<Clock::time_point()> now_;
+
+    /**
+     * The lifecycle event sink, if configured.
+     */
+    std::function<void(const xmax_realtime_timing&, const Error*)> listener_;
+
+    /**
+     * Remote diagnostics shared only with the current room, independent of the public stages.
+     */
+    std::shared_ptr<RtcRemoteVideoTiming> remote_;
+
+    /**
+     * The latest snapshot for this request.
+     */
+    xmax_realtime_timing snapshot_{};
+
+    /**
+     * Completed stages in the order shown in the performance log.
+     */
+    std::vector<Stage> measured_;
+
+    /**
+     * The current stage, absent outside a generation startup.
+     */
+    std::optional<Stage> active_;
+
+    /**
+     * The beginning of this request.
+     */
+    Clock::time_point started_;
+
+    /**
+     * The start of the current uninterrupted interval.
+     */
+    Clock::time_point entered_;
+
+    /**
+     * The instant at which the result became displayable.
+     */
+    std::optional<Clock::time_point> ready_;
 };
 } // namespace xmax::detail

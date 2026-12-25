@@ -16,14 +16,6 @@
 #include <cmath>
 #include <iostream>
 
-struct RecordingHttp : FakeHttp {
-    std::vector<HttpRequest> requests;
-    HttpResponse request(const HttpRequest& input, const Cancel& cancel) override {
-        requests.push_back(input);
-        return FakeHttp::request(input, cancel);
-    }
-};
-
 static void model_and_environment() {
     const auto model = xmax::client::model_info(xmax::RealtimeModel::x2_2);
     CHECK(std::string(model.identifier) == "x2.2" && std::string(model.display_name) == "X2.2");
@@ -56,7 +48,7 @@ static void model_and_environment() {
     CHECK(config.base_url() == "https://api.xmax.cloud/open/api/v1");
     CHECK(config.base_url(true) == "https://api.xmax.ai/open/api/v1");
     config.key = "test";
-    auto http = std::make_shared<RecordingHttp>();
+    auto http = std::make_shared<FakeHttp>();
     auto api = std::make_shared<ApiService>(config, http);
     api->request("GET", "/media", nullptr, [] { return false; });
     RealtimeSessionService session(api);
@@ -203,7 +195,7 @@ static void flash_model(xmax::RealtimeModel selected, const char* identifier, co
     Config config;
     config.key = "test";
     config.model = identifier;
-    const auto http = std::make_shared<RecordingHttp>();
+    const auto http = std::make_shared<FakeHttp>();
     const auto rtc = std::make_shared<FakeRtc>();
     const auto camera = std::make_shared<CameraProbe>();
     XmaxRealtimeManager manager(std::make_shared<ApiService>(config, http), [rtc] { return rtc; },
@@ -214,7 +206,11 @@ static void flash_model(xmax::RealtimeModel selected, const char* identifier, co
     manager.update_camera_format(model.default_camera_format);
     CHECK(manager.camera_format().width == 1280 && manager.camera_format().height == 704);
     manager.start("prompt", "", false, false);
-    CHECK(json::parse(http->requests.front().body)["model"] == identifier);
+    {
+        // The initial heartbeat can append a request while the test inspects the session body.
+        std::lock_guard lock(http->mutex);
+        CHECK(json::parse(http->requests.front().body)["model"] == identifier);
+    }
     const auto params = json::parse(rtc->messages.front())["params"];
     CHECK(params["size"] == json::array({1280, 704}));
     CHECK(params["target_size"] == json::array({1280, 704}));
@@ -370,9 +366,9 @@ static void interaction_does_not_block_ui() {
 static void room_owns_partial_join_cleanup() {
     struct JoinFailure : FakeRtc {
         bool fail = true;
-        void join_room(const RtcRoomJoinConfiguration& connection, VideoEncodingConfiguration encoding, bool microphone,
+        void join_room(const RtcRoomJoinConfiguration& connection, bool microphone,
                   RtcEventListener callbacks, const Cancel& cancel) override {
-            FakeRtc::join_room(connection, encoding, microphone, std::move(callbacks), cancel);
+            FakeRtc::join_room(connection, microphone, std::move(callbacks), cancel);
             require(!fail, XMAX_RTC_ERROR, "Join failed after backend allocation");
         }
     };
@@ -380,13 +376,12 @@ static void room_owns_partial_join_cleanup() {
     RoomController room;
     RtcSessionConnection connection;
     connection.room = "room";
-    VideoEncodingConfiguration encoding{{1280, 720, 30}, 500, 2000, XMAX_ENCODER_AUTO};
     room.bind(rtc);
-    expect_error(XMAX_RTC_ERROR, [&] { room.join(connection, encoding, false, {}, [] { return false; }); });
+    expect_error(XMAX_RTC_ERROR, [&] { room.join(connection, false, {}, [] { return false; }); });
     CHECK(!room.joined() && rtc->leaves == 1);
     rtc->fail = false;
     room.bind(rtc);
-    room.join(connection, encoding, false, {}, [] { return false; });
+    room.join(connection, false, {}, [] { return false; });
     CHECK(room.joined() && rtc->joins == 2);
     room.leave();
     room.leave();
@@ -397,31 +392,24 @@ static void independent_timing_and_error_ownership() {
     auto now = Clock::time_point(std::chrono::seconds(1));
     RealtimeTiming timing([&] { return now; });
     timing.begin();
-    timing.begin_session();
     CHECK(timing.snapshot().first_frame_ms == -1);
+    timing.record(RealtimeTiming::session);
     now += std::chrono::milliseconds(120);
-    timing.finish_session();
-    timing.begin_join();
-    now += std::chrono::milliseconds(70);
-    timing.begin_publication();
-    auto publication = timing.publication();
-    CHECK(RealtimeTiming::published(publication, now + std::chrono::milliseconds(12)));
-    CHECK(!RealtimeTiming::published(publication, now + std::chrono::milliseconds(20)));
-    now += std::chrono::milliseconds(30);
-    timing.finish_join();
-    timing.begin_signal();
+    timing.record(RealtimeTiming::join);
+    now += std::chrono::milliseconds(100);
+    timing.record(RealtimeTiming::publication);
+    now += std::chrono::milliseconds(12);
+    timing.record(RealtimeTiming::first_frame);
     now += std::chrono::milliseconds(250);
-    timing.finish_signal();
+    timing.ready();
+    now += std::chrono::milliseconds(33);
     timing.finish();
     const auto snapshot = timing.snapshot();
     CHECK(snapshot.session_ms == 120 && snapshot.rtc_join_ms == 100);
-    CHECK(snapshot.publish_ms == 12 && snapshot.first_frame_ms == 250 && snapshot.total_ms == 470);
-    timing.reset_publication();
+    CHECK(snapshot.publish_ms == 12 && snapshot.first_frame_ms == 250 && snapshot.total_ms == 482);
     timing.begin();
-    timing.begin_session();
-    timing.begin_join();
-    CHECK(!timing.update_publication(publication));
-    CHECK(timing.snapshot().publish_ms == -1);
+    CHECK(timing.snapshot().publish_ms == -1 && timing.snapshot().total_ms == -1);
+    timing.cancel();
 
     XmaxRealtimeErrorManager errors;
     const auto secret = XmaxLogger::protect_secret("STRUCTURE_SECRET_SENTINEL");

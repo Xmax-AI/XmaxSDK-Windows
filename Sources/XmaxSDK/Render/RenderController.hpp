@@ -33,9 +33,23 @@ class RenderController {
     BeautyErrorListener beauty_listener(BeautyErrorListener listener) { return beauty_.listener(std::move(listener)); }
     void close_beauty() { beauty_.reset(); }
 
-    /** Waits for a processed result frame that can confirm the active generation task. */
-    void wait_displayable_result(uint64_t token, const Cancel& cancel) {
-        output_.wait_ready(token, Clock::now() + std::chrono::seconds(10), cancel);
+    /**
+     * Waits for a processed result frame that can confirm the active generation task.
+     *
+     * @param[in] token The connection revision that owns the result.
+     * @param[in] deadline The absolute deadline for this generation request.
+     * @param[in] cancel The cooperative cancellation predicate.
+     */
+    void wait_displayable_result(
+        uint64_t token,
+        Clock::time_point deadline,
+        const Cancel& cancel
+    ) {
+        output_.wait_ready(
+            token,
+            deadline,
+            cancel
+        );
     }
 
     /**
@@ -52,10 +66,24 @@ class RenderController {
         uint64_t token
     ) {
         std::lock_guard<std::mutex> lock(result_binding_);
-        result_token_ = token;
-        result_bound_ = true;
-        output_.bind(token);
-        beauty_.bind(token, true);
+        bind_result_locked(token);
+    }
+
+    /**
+     * Resets task progress while retaining the connection's playback and beauty pipelines.
+     * A cancelled task may have released its binding without leaving the RTC room.
+     *
+     * @param[in] token The connection revision starting the task.
+     */
+    void begin_generation(
+        uint64_t token
+    ) {
+        trajectory.clear();
+        std::lock_guard<std::mutex> lock(result_binding_);
+        if (result_bound_ && result_token_ == token)
+            output_.reset_first_frame();
+        else
+            bind_result_locked(token);
     }
 
     /**
@@ -161,6 +189,24 @@ class RenderController {
     }
 
   private:
+
+    /**
+     * Binds both result pipelines while the caller holds the result binding lock.
+     *
+     * @param[in] token The connection revision accepting remote frames.
+     */
+    void bind_result_locked(
+        uint64_t token
+    ) {
+        result_token_ = token;
+        result_bound_ = true;
+        output_.bind(token);
+        beauty_.bind(
+            token,
+            true
+        );
+    }
+
     std::shared_ptr<Frame> take_result(uint64_t revision) {
         if (!result_bound_ || (revision && revision - 1 != result_token_)) return {};
         auto frame = output_.player().take_video();

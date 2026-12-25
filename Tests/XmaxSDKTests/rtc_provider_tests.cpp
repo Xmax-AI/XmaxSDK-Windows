@@ -8,6 +8,7 @@
 //  Copyright (c) 2026 XMAX.AI PTE. LTD.
 //
 
+#include "Foundation/Media/Audio/AudioRenderer.hpp"
 #include "Foundation/RTC/NativeRtcManager.hpp"
 #include "Foundation/RTC/RtcFactory.hpp"
 #include "Foundation/RTC/TRTC/TrtcVideoBuffer.hpp"
@@ -16,6 +17,7 @@
 #include "Stream/Room/MessageCodec.hpp"
 #include "Stream/Room/RoomMessageSender.hpp"
 #include "TestSupport.hpp"
+#include <algorithm>
 #include <cstdlib>
 #include <future>
 #include <iostream>
@@ -49,6 +51,49 @@ struct SessionHttp final : Http {
     }
 };
 
+/**
+ * Checks application IDs before session creation and when the service rotates its credentials.
+ */
+void rtc_app_ids() {
+    CHECK(default_rtc_app_id(RtcProvider::agora) == agora_app_id);
+    for (auto provider : {RtcProvider::vertc, RtcProvider::trtc}) {
+        const auto expected = provider == RtcProvider::vertc ? vertc_app_id : trtc_app_id;
+        CHECK(default_rtc_app_id(provider) == expected);
+
+        auto http = std::make_shared<SessionHttp>();
+        Config config;
+        config.key = "test";
+        config.requested_provider = provider;
+        http->extra = {{"provider", provider_identifier(provider)}, {"room_id", "room"},
+                       {"rtc_user_id", "user"}, {"room_token", "token"}, {"user_sig", "signature"},
+                       {"private_map_key_with_string_room_id", "private"}};
+        for (auto environment : {XMAX_ENVIRONMENT_CHINA, XMAX_ENVIRONMENT_GLOBAL}) {
+            config.environment = environment;
+            for (const auto* model : {"x2.2", "x2.2-flash"}) {
+                config.select_model(model);
+                RealtimeSessionService service(std::make_shared<ApiService>(config, http));
+                http->extra.erase("rtc_app_id");
+                CHECK(service.create(running).room.app_id == expected);
+                service.close();
+                http->extra["rtc_app_id"] = expected;
+                CHECK(service.create(running).room.app_id == expected);
+                service.close();
+            }
+
+            RealtimeSessionService service(std::make_shared<ApiService>(config, http));
+            http->extra["rtc_app_id"] = "1600126361";
+            CHECK(service.create(running).room.app_id == "1600126361");
+            service.bind_credentials([](const auto&) {});
+            http->renewal = {{"rtc_app_id", expected}};
+            expect_error(XMAX_SESSION_ERROR, [&] { service.heartbeat(running); });
+            service.close();
+            http->extra["rtc_app_id"] = " ";
+            expect_error(XMAX_SESSION_ERROR, [&] { service.create(running); });
+            service.close();
+        }
+    }
+}
+
 void session_protocol() {
     for (const auto provider : {RtcProvider::agora, RtcProvider::vertc, RtcProvider::trtc}) {
         for (bool request : {false, true}) {
@@ -74,7 +119,7 @@ void session_protocol() {
             } else {
                 extra["room_token"] = "token";
                 if (provider == RtcProvider::agora)
-                    extra["rtc_app_id"] = realtime_rtc_app_id;
+                    extra["rtc_app_id"] = agora_app_id;
                 else {
                     extra["provider"] = "VeRTC";
                     extra["bot_name"] = "ve-bot";
@@ -99,7 +144,11 @@ void session_protocol() {
                 auto malformed = extra;
                 malformed.erase("user_sig");
                 expect_error(XMAX_SESSION_ERROR, [&] {
-                    parse_connection({{"sessionUid", "s"}, {"modelExtra", malformed}}, provider, true);
+                    parse_connection(
+                        {{"sessionUid", "s"}, {"modelExtra", malformed}},
+                        provider,
+                        true
+                    );
                 });
             } else
                 CHECK(room.room_token() == "token");
@@ -232,10 +281,12 @@ struct TestEngine final : NativeRtcManager {
         leave_room();
     }
 
+    using NativeRtcManager::audio;
+    using NativeRtcManager::failed;
     using NativeRtcManager::publication;
     using NativeRtcManager::video;
 
-    void initialize(const RtcRoomJoinConfiguration&, VideoEncodingConfiguration) override {
+    void initialize_engine(const std::string&, VideoEncodingConfiguration, bool) override {
     }
 
     void enter_room(const RtcRoomJoinConfiguration&) override {
@@ -279,52 +330,119 @@ struct TestEngine final : NativeRtcManager {
 };
 
 /**
- * Checks the provider-specific confirmation rules with borrowed decoder planes and SEI bytes.
+ * Checks BGRA output and provider-specific confirmation with padded I420 planes and SEI bytes.
  */
 void decoded_video_confirmation() {
     std::atomic<bool> lease{false};
     for (const auto& binding : {RtcRoomJoinConfiguration{"app", "room", "user", VeRtcCredentials{}},
                                 RtcRoomJoinConfiguration{"app", "room", "user", TrtcCredentials{}}}) {
         std::vector<bool> confirmed;
-        std::vector<VideoFrameMetadata> metadata;
+        std::vector<Frame> results;
         TestEngine engine(lease);
         engine.transport = binding.provider();
         RtcEventListener listener;
+        const auto timing = std::make_shared<RtcRemoteVideoTiming>();
+        listener.remote_timing = timing;
         listener.frame = [&](Frame frame) {
             confirmed.push_back(frame.generation_confirmed);
-            metadata.push_back(std::move(frame.metadata));
+            results.push_back(std::move(frame));
         };
         engine.select_remote_user("bot");
-        engine.join_room(binding, {}, false, std::move(listener), running);
+        engine.join_room(binding, false, std::move(listener), running);
         engine.set_video_task("task-live?os=windows");
+        timing->begin(Clock::now());
         engine.publication("bot", "stream", true, true);
         engine.subscribe_remote_video(running, Clock::now() + 1s);
 
-        uint8_t pixels[24]{};
+        // The top-left pixel is white and the bottom-right pixel is red in limited-range I420.
+        uint8_t luma[24]{};
+        uint8_t u[8]{128, 128, 0, 0, 128, 90};
+        uint8_t v[6]{128, 128, 0, 128, 240};
+        luma[0] = 235;
+        luma[21] = 81;
         xmax_video_frame frame{};
         frame.width = frame.height = 4;
-        frame.strides[0] = 4;
-        frame.strides[1] = frame.strides[2] = 2;
-        frame.planes[0] = pixels;
-        frame.planes[1] = pixels + 16;
-        frame.planes[2] = pixels + 20;
+        frame.timestamp_us = 123456;
+        frame.strides[0] = 6;
+        frame.strides[1] = 4;
+        frame.strides[2] = 3;
+        frame.planes[0] = luma;
+        frame.planes[1] = u;
+        frame.planes[2] = v;
         const uint8_t old[] = "task-old?frameId=0";
         const uint8_t active[] = "task-live?frameId=19";
         engine.video(frame);
         engine.video(frame, old, sizeof(old) - 1);
+        CHECK(timing->pending() == (engine.transport == RtcProvider::vertc));
         engine.video(frame, active, sizeof(active) - 1);
+        CHECK(!timing->pending());
+        const auto metrics = timing->finish();
+        CHECK(metrics.publication && metrics.subscription && metrics.decoded);
+        CHECK(metrics.confirmation.has_value() == (engine.transport == RtcProvider::vertc));
         if (engine.transport == RtcProvider::vertc) {
-            CHECK(metadata.size() == 3 && metadata[2].task_id == "task-live" && metadata[2].frame_id == 19);
+            CHECK(results.size() == 3 && results[2].metadata.task_id == "task-live" &&
+                  results[2].metadata.frame_id == 19);
             engine.video(frame);
             engine.set_video_task("task-next?os=windows");
             engine.video(frame, active, sizeof(active) - 1);
             CHECK((confirmed == std::vector<bool>{false, false, true, true, false}));
         } else {
             CHECK((confirmed == std::vector<bool>{true, true, true}));
-            for (const auto& packet : metadata)
-                CHECK(packet.task_id.empty() && !packet.frame_id);
+            for (const auto& result : results)
+                CHECK(result.metadata.task_id.empty() && !result.metadata.frame_id);
+        }
+        luma[0] = u[5] = v[4] = 0;
+        for (const auto& result : results) {
+            CHECK(result.format == XMAX_BGRA);
+            CHECK(result.width == 4 && result.height == 4);
+            if (engine.transport == RtcProvider::vertc)
+                CHECK(result.timestamp_us == 123456);
+            CHECK(result.strides[0] == 16 && result.planes[0].size() == 64);
+            const auto& pixels = result.planes[0];
+            CHECK(pixels[0] == 255 && pixels[1] == 255 && pixels[2] == 255 && pixels[3] == 255);
+            CHECK(pixels[60] == 0 && pixels[61] == 0 && pixels[62] == 255 && pixels[63] == 255);
         }
     }
+}
+
+/**
+ * Replays TRTC's pre-mix timestamp wrap while decoded video advances past the playback jump limit.
+ */
+void trtc_render_clock() {
+    std::atomic<bool> lease{false};
+    TestEngine engine(lease);
+    engine.transport = RtcProvider::trtc;
+    std::vector<int64_t> timestamps;
+    RtcEventListener listener;
+    listener.frame = [&](Frame frame) { timestamps.push_back(frame.timestamp_us / 1000); };
+    listener.audio = [&](AudioFrame frame) { timestamps.push_back(frame.render_time_ms); };
+    engine.select_remote_user("bot");
+    engine.join_room({"app", "room", "user", TrtcCredentials{}}, false, std::move(listener), running);
+    engine.publication("bot", "bot", true, true);
+    engine.subscribe_remote_video(running, Clock::now() + 1s);
+    engine.observe_remote_media(true);
+    engine.subscribe_remote_audio(true);
+
+    uint8_t pixels[6]{};
+    xmax_video_frame video{};
+    video.width = video.height = 2;
+    video.strides[0] = 2;
+    video.strides[1] = video.strides[2] = 1;
+    video.planes[0] = pixels;
+    video.planes[1] = pixels + 4;
+    video.planes[2] = pixels + 5;
+    int16_t samples[960]{};
+    const auto before = playback_now_us() / 1000;
+    video.timestamp_us = 2400000;
+    for (const auto stamp : {95u, 4294967236u, 4294967276u, 1u, 2u}) {
+        engine.video(video);
+        engine.audio(samples, sizeof(samples), 48000, 1, stamp);
+        video.timestamp_us += 40000;
+    }
+    const auto after = playback_now_us() / 1000;
+    CHECK(timestamps.size() == 10);
+    CHECK(std::is_sorted(timestamps.begin(), timestamps.end()));
+    CHECK(timestamps.front() >= before && timestamps.back() <= after);
 }
 
 void lifecycle() {
@@ -336,7 +454,7 @@ void lifecycle() {
     int lost = 0;
     RtcEventListener listener;
     listener.video_unpublished = [&] { ++lost; };
-    engine.join_room({}, {}, false, std::move(listener), running);
+    engine.join_room({}, false, std::move(listener), running);
     CHECK(engine.level == 50);
     engine.publication("other", "ignored", true, true);
     expect_error(XMAX_TIMEOUT, [&] { engine.subscribe_remote_video(running, Clock::now()); });
@@ -352,6 +470,10 @@ void lifecycle() {
     engine.unsubscribe_remote_video();
     engine.leave_room();
     CHECK(!lease);
+    TestEngine failed_engine(lease);
+    failed_engine.failed("initialize", -1);
+    expect_error(XMAX_RTC_ERROR, [&] { failed_engine.join_room({}, false, {}, running); });
+    CHECK(!lease);
     for (auto provider : {RtcProvider::agora, RtcProvider::trtc, RtcProvider::vertc}) {
         auto create = rtc_factory(provider);
         if (!rtc_available(provider)) {
@@ -361,17 +483,23 @@ void lifecycle() {
         auto adapter = create();
         CHECK(adapter->provider() == provider);
         adapter->set_remote_audio_volume(0);
-        if (provider != RtcProvider::agora && std::getenv("XMAX_TEST_RTC_ENGINES")) {
+        if (std::getenv("XMAX_TEST_RTC_ENGINES")) {
             // Initialize real external inputs, cancelling before any room credentials are used.
             RtcRoomJoinConfiguration binding{};
-            binding.app_id = "1400000000";
+            binding.app_id = default_rtc_app_id(provider);
+            adapter->initialize_engine(binding.app_id, {{1280, 704, 30}, 500, 2500}, false);
+            if (provider == RtcProvider::agora) {
+                adapter->leave_room();
+                std::cout << "Initialized and released agora before room entry\n";
+                continue;
+            }
             if (provider == RtcProvider::vertc)
                 binding.credentials = VeRtcCredentials{};
             else
                 binding.credentials = TrtcCredentials{};
             int checks = 0;
             expect_error(XMAX_CANCELLED, [&] {
-                adapter->join_room(binding, {{1280, 704, 30}, 500, 2500}, false, {},
+                adapter->join_room(binding, false, {},
                                    [&] { return ++checks >= 2; });
             });
             CHECK(checks == 2);
@@ -385,11 +513,13 @@ void lifecycle() {
 
 int main() {
     try {
+        rtc_app_ids();
         session_protocol();
         credentials();
         signaling();
         media();
         decoded_video_confirmation();
+        trtc_render_clock();
         lifecycle();
         std::cout << "RTC provider tests passed\n";
     } catch (const std::exception& error) {

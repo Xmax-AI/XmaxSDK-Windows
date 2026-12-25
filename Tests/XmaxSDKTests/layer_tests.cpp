@@ -74,9 +74,11 @@ static void service_rollback_ownership() {
 static void stream_without_core() {
     auto rtc = std::make_shared<FakeRtc>();
     StreamController stream([rtc] { return rtc; });
+    const auto video_settings = stream.prepare(xmax::RtcProvider::agora, {1920, 1080, 30});
     stream.allocate();
+    stream.initialize_engine(video_settings, true);
     const auto cancel = [] { return false; };
-    stream.join({"app", "room", "user", "token", "bot"}, {1920, 1080, 30}, true, {}, cancel);
+    stream.join({"app", "room", "user", "token", "bot"}, true, {}, cancel);
     CHECK(rtc->encoding.format.width == 1728 && rtc->encoding.format.height == 972 && rtc->encoding.format.fps == 24);
     CHECK(rtc->encoding.minimum_bitrate == 500);
     CHECK(rtc->audio_published && rtc->remote_volume == 0 && rtc->observing_media);
@@ -132,9 +134,11 @@ struct MarkedVideoRtc : FakeRtc {
 static void generation_frame_ids() {
     auto rtc = std::make_shared<MarkedVideoRtc>();
     StreamController stream([rtc] { return rtc; });
+    const auto video_settings = stream.prepare(xmax::RtcProvider::agora, {1920, 1080, 30});
     stream.allocate();
+    stream.initialize_engine(video_settings, false);
     const auto cancel = [] { return false; };
-    stream.join({"app", "room", "user", "token", "bot"}, {1920, 1080, 30}, false, {}, cancel);
+    stream.join({"app", "room", "user", "token", "bot"}, false, {}, cancel);
     stream.push(Frame{});
     CHECK(rtc->marking.empty());
 
@@ -153,7 +157,7 @@ static void generation_frame_ids() {
     stream.push(Frame{});
     CHECK(rtc->marking == prefix + "1");
     rtc->reject_next = true;
-    expect_error(XMAX_RTC_ERROR, [&] { stream.push(Frame{}); });
+    stream.push(Frame{});
     CHECK(rtc->marking == prefix + "2");
     stream.push(Frame{});
     CHECK(rtc->marking == prefix + "3");
@@ -168,6 +172,103 @@ static void generation_frame_ids() {
     stream.stop();
     rtc->push_external_video_frame(Frame{});
     CHECK(rtc->marking.empty());
+}
+
+/**
+ * Simulates independent RTC rejections without involving a capture device.
+ */
+struct RejectingRtc final : FakeRtc {
+
+    /**
+     * The result of video submissions until changed by the test.
+     */
+    xmax_result video_result = XMAX_OK;
+
+    /**
+     * Whether the transport rejects audio submissions.
+     */
+    bool reject_audio = false;
+
+    /**
+     * Counts accepted video frames separately from failures.
+     */
+    void push_external_video_frame(
+        const Frame& frame
+    ) override {
+        if (video_result != XMAX_OK)
+            throw Error(video_result, "Video submission failed");
+        FakeRtc::push_external_video_frame(frame);
+    }
+
+    /**
+     * Records only packets accepted by the transport.
+     */
+    void push_external_audio_frame(
+        const ExternalAudioPacket& packet
+    ) override {
+        if (reject_audio)
+            throw Error(XMAX_RTC_ERROR, "Audio submission failed");
+        FakeRtc::push_external_audio_frame(packet);
+    }
+};
+
+/**
+ * Checks that a successful packet resets only its own track and a new room starts clean.
+ */
+static void frame_rejection_recovery() {
+    auto rtc = std::make_shared<RejectingRtc>();
+    StreamController stream([rtc] { return rtc; });
+    std::vector<xmax_result> failures;
+    RtcEventListener listener;
+    listener.failure = [&](Error error) { failures.push_back(error.code); };
+    const auto join = [&] {
+        const auto video_settings = stream.prepare(xmax::RtcProvider::agora, {1920, 1080, 30});
+        stream.allocate();
+        stream.initialize_engine(video_settings, true);
+        stream.join(
+            {"app", "room", "user", "token", "bot"},
+            true,
+            listener,
+            [] { return false; }
+        );
+    };
+    join();
+    rtc->video_result = XMAX_MEDIA_ERROR;
+    expect_error(XMAX_MEDIA_ERROR, [&] { stream.push(Frame{}); });
+    rtc->video_result = XMAX_RTC_ERROR;
+    rtc->reject_audio = true;
+    for (int i = 0; i < 2; ++i) {
+        stream.push(Frame{});
+        stream.push_audio({});
+    }
+    stream.push_audio({});
+    CHECK(failures.empty());
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    rtc->reject_audio = false;
+    stream.push_audio({});
+    rtc->reject_audio = true;
+    stream.push_audio({});
+    CHECK(rtc->audio_packets.size() == 1 && failures.empty());
+    stream.push(Frame{});
+    stream.push(Frame{});
+    stream.push_audio({});
+    CHECK(failures == std::vector<xmax_result>{XMAX_RTC_ERROR});
+
+    stream.stop();
+    join();
+    stream.push(Frame{});
+    rtc->video_result = XMAX_OK;
+    stream.push(Frame{});
+    CHECK(rtc->pushes == 1 && failures.size() == 1);
+
+    stream.push_audio({});
+    stream.push_audio({});
+    stream.audio_publication(false);
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    stream.audio_publication(true);
+    stream.push_audio({});
+    CHECK(failures.size() == 1);
+    stream.stop();
 }
 
 /**
@@ -236,9 +337,11 @@ static void deadline_and_equal_downlink_dimensions() {
     auto rtc = std::make_shared<FakeRtc>();
     StreamController stream([rtc] { return rtc; });
     stream.adaptive(false);
+    const auto video_settings = stream.prepare(xmax::RtcProvider::agora, {1920, 240, 90});
     stream.allocate();
+    stream.initialize_engine(video_settings, false);
     const auto cancel = [] { return false; };
-    stream.join({"app", "room", "user", "token", "bot"}, {1920, 240, 90}, false, {}, cancel);
+    stream.join({"app", "room", "user", "token", "bot"}, false, {}, cancel);
     expect_error(XMAX_TIMEOUT, [&] { stream.start("p", "", false, true, cancel, Clock::now()); });
     CHECK(rtc->messages_count() == 0);
     stream.start("p", "", false, true, cancel);
@@ -317,6 +420,13 @@ static void render_rejects_stale_streams() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     CHECK(held && held->timestamp_us == 33334 && !held->presentation_mirrored);
+
+    // Reusing the binding must not let an earlier result satisfy the new task's first-frame wait.
+    const auto running = [] { return false; };
+    render.media_frames().wait_ready(10, Clock::now(), running);
+    render.begin_generation(10);
+    expect_error(XMAX_TIMEOUT, [&] { render.wait_displayable_result(10, Clock::now(), running); });
+
     render.mirror(false, true);
     CHECK(!render.acquire_frame());
     render.unbind(11);
@@ -340,6 +450,7 @@ int main() {
              {"server allocation ownership", service_rollback_ownership},
              {"stream without Core", stream_without_core},
              {"generation frame IDs", generation_frame_ids},
+             {"frame rejection recovery", frame_rejection_recovery},
              {"frame metadata capacity", frame_metadata_capacity},
              {"decoded result task confirmation", result_task_confirmation},
              {"generation deadline and unchanged downlink dimensions", deadline_and_equal_downlink_dimensions},

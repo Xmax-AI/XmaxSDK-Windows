@@ -693,10 +693,12 @@ class XmaxRealtimeManager {
     /**
      * Publishes a timing snapshot with the current lifecycle state and session/task identities.
      *
-     * @param[in] event The completed or failed startup timing snapshot.
+     * @param[in] timing The latest startup stage durations.
+     * @param[in] error The terminal failure, if any.
      */
     void emit_timing(
-        xmax_event event
+        const xmax_realtime_timing& timing,
+        const Error* error
     );
 
     /**
@@ -745,13 +747,12 @@ class XmaxRealtimeManager {
      * Creates a server session and joins RTC, rolling back allocated resources on cancellation or failure.
      *
      * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
-     * @param[in] epoch The cancellation revision captured when the operation starts, used to reject stale
-     * work.
+     * @param[in] token Guards the connection and carries the deadline for an implicit connection.
      * @param[in] microphone Whether to start microphone capture when joining the RTC room.
      */
     void connect_impl(
         const Cancel& cancel,
-        uint64_t epoch,
+        const XmaxRealtimeLifecycleManager::Token& token,
         bool microphone
     );
 
@@ -763,6 +764,7 @@ class XmaxRealtimeManager {
      *
      * @param[in] context The prompt, reference image, and face-restoration conditions for this generation.
      * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
+     * @param[in] token Guards the operation and carries the deadline for a new generation.
      * @param[in] safety_check Overrides the environment default for a new task only.
      *
      * @return True when a new task reached its first result; false when existing conditions were updated.
@@ -770,6 +772,7 @@ class XmaxRealtimeManager {
     bool generate_impl(
         const Context& context,
         const Cancel& cancel,
+        const XmaxRealtimeLifecycleManager::Token& token,
         std::optional<bool> safety_check = {}
     );
 

@@ -9,6 +9,8 @@
 //
 
 #include "Foundation/RTC/NativeRtcManager.hpp"
+#include "Foundation/Media/Audio/AudioRenderer.hpp"
+#include "Foundation/Media/FrameConverter.hpp"
 #include <algorithm>
 #include <cstring>
 #include <cmath>
@@ -44,7 +46,6 @@ void NativeRtcManager::check(
 
 void NativeRtcManager::join_room(
     const RtcRoomJoinConfiguration& room,
-    VideoEncodingConfiguration encoding,
     bool audio,
     RtcEventListener listener,
     const Cancel& cancel
@@ -54,12 +55,21 @@ void NativeRtcManager::join_room(
     listener_ = std::move(listener);
     stopped_ = false;
     try {
-        initialize(room, encoding);
+        {
+            std::lock_guard lock(mutex_);
+            require(
+                error_.empty(),
+                XMAX_RTC_ERROR,
+                error_
+            );
+        }
         require(!cancel || !cancel(), XMAX_CANCELLED, "RTC join cancelled");
         enter_room(room);
         std::unique_lock lock(mutex_);
         wait(lock, cancel, Clock::now() + std::chrono::seconds(15), false);
         lock.unlock();
+        if (listener_.publishing)
+            listener_.publishing();
         {
             std::lock_guard engine(engine_mutex_);
             set_playback_volume(volume_);
@@ -110,7 +120,8 @@ void NativeRtcManager::failed(
 ) noexcept {
     try {
         std::unique_lock lock(mutex_);
-        if (stopped_ || !error_.empty())
+        // An engine can report an error before the session has supplied its room callbacks.
+        if (released_ || !error_.empty())
             return;
         error_ = std::string(operation) + " failed (" + std::to_string(code) + ")";
         changed_.notify_all();
@@ -147,6 +158,12 @@ void NativeRtcManager::publication(
     if (!available && id != stream)
         return;
     const bool lost = video && !available && rendering_.exchange(false);
+    if (video && listener_.remote_timing && (!available || id != stream)) {
+        if (!id.empty())
+            listener_.remote_timing->unpublished();
+        if (available)
+            listener_.remote_timing->published(Clock::now());
+    }
     id = available ? stream : "";
     changed_.notify_all();
     lock.unlock();
@@ -166,12 +183,23 @@ void NativeRtcManager::subscribe_remote_video(
     std::lock_guard engine(engine_mutex_);
     check_active();
     bound_video_ = id;
-    receive_video(id, true);
+    const auto start = Clock::now();
+    receive_video(
+        id,
+        true
+    );
+    if (listener_.remote_timing)
+        listener_.remote_timing->subscribed(
+            start,
+            Clock::now()
+        );
     require(rendering_, XMAX_CANCELLED, "Result video was unpublished");
 }
 
 void NativeRtcManager::unsubscribe_remote_video() {
     rendering_ = false;
+    if (listener_.remote_timing)
+        listener_.remote_timing->unsubscribed();
     std::lock_guard engine(engine_mutex_);
     if (!stopped_ && !bound_video_.empty()) {
         receive_video(std::exchange(bound_video_, {}), false);
@@ -259,13 +287,30 @@ void NativeRtcManager::video(
     if (stopped_ || !rendering_ || !listener_.frame)
         return;
     try {
+        const auto& timing = listener_.remote_timing;
+        const bool measure = timing && timing->pending();
+        const auto arrived = measure ? Clock::now() : Clock::time_point{};
+        // TRTC's render and pre-mix timestamps do not share a clock. Stamp both callbacks
+        // on receipt, before any pixel conversion or other processing can delay delivery.
+        if (provider() == RtcProvider::trtc)
+            frame.timestamp_us = playback_now_us();
         frame.struct_size = sizeof(frame);
         frame.pixel_format = XMAX_I420;
         for (int i = 0; i < 3; ++i)
             frame.plane_sizes[i] = frame.strides[i] * (i ? frame.height / 2 : frame.height);
-        auto result = Frame::copy(frame);
-        if (provider() == RtcProvider::vertc)
-            video_frames_.read_result(result, sei, size);
+        auto result = bgra_frame(frame);
+        const bool has_sei = provider() == RtcProvider::vertc;
+        if (has_sei)
+            video_frames_.read_result(
+                result,
+                sei,
+                size
+            );
+        if (measure)
+            timing->frame(
+                arrived,
+                has_sei ? std::optional<bool>(result.generation_confirmed) : std::nullopt
+            );
         listener_.frame(std::move(result));
     } catch (...) {
         failed("RTC video callback", -1);
@@ -287,7 +332,8 @@ void NativeRtcManager::audio(
         frame.sample_rate = rate;
         frame.channels = channels;
         frame.samples_per_channel = uint32_t(bytes / (channels * 2));
-        frame.render_time_ms = time_ms;
+        // TRTC audio timestamps can wrap repeatedly while the video clock continues to advance.
+        frame.render_time_ms = provider() == RtcProvider::trtc ? playback_now_us() / 1000 : time_ms;
         const auto* start = static_cast<const uint8_t*>(data);
         frame.data.assign(start, start + bytes);
         listener_.audio(std::move(frame));
