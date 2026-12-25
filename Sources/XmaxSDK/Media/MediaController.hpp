@@ -31,16 +31,7 @@ class MediaController {
     InteractionController interaction;
 
     /**
-     * Returns the borrowed file player on the lifecycle queue, or null for other inputs.
-     *
-     * Closing or replacing the current source invalidates the pointer.
-     */
-    LocalVideoPlayer* file() const {
-        return file_.get();
-    }
-
-    /**
-     * Replaces the current input with a prepared player and delivers its first preview frame.
+     * Binds the file and starts continuous preview independently of RTC publication.
      *
      * @param[in] player Transfers ownership of the decoder workers to this controller.
      * @param[in] format The output dimensions and frame rate resolved during file preparation.

@@ -42,7 +42,7 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
         RealtimeCameraRatio videoFormat,
         RealtimeCamera? camera = null, RealtimeMicrophone? microphone = null, CameraRotation rotation = CameraRotation.None,
         bool? mirror = null, double warmupMs = 0);
-    /// <summary>Stops local camera capture after disconnection.</summary>
+    /// <summary>Stops local camera capture while no media is published.</summary>
     Task StopLocalCameraStreamAsync();
     /// <summary>
     /// Switches camera capture while retaining the connection and restoring generation conditions.
@@ -59,7 +59,7 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
     /// <summary>Reads the resolved camera format, or null when no camera is active.</summary>
     Task<RealtimeVideoFormat?> GetCurrentCameraFormatAsync();
     /// <summary>
-    /// Changes a ready, disconnected camera encoding target while retaining the device and preview binding.
+    /// Changes the encoding target of an unpublished camera while retaining the device and preview binding.
     /// </summary>
     /// <param name="format">The model-supported target dimensions and nominal frame rate.</param>
     /// <returns>A task completing after reconfiguration or recovery.</returns>
@@ -71,15 +71,15 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
     Task UpdateCameraFormatAsync(RealtimeCameraRatio videoFormat);
 
     /// <summary>
-    /// Prepares the first frame of a local video file for preview.
+    /// Starts local video playback for preview.
     /// </summary>
     /// <param name="file">The path to a local video file. XmaxSDK derives the format from the file and model.</param>
     /// <param name="loop">Whether to repeat playback. When false, the last frame remains visible.</param>
     /// <param name="includeAudio">Whether to publish file audio or silence if the file has no audio track.</param>
     /// <returns>A task that completes with the local stream when the first frame is ready.</returns>
     /// <remarks>
-    /// The controller must be idle. Preview holds the first frame without opening a cloud session.
-    /// Generation starts playback from the beginning. Disconnecting pauses playback and retains the file.
+    /// Playback begins without requiring a cloud session and continues after disconnecting.
+    /// Generation publishes from the current playback position.
     /// Call <see cref="CloseAsync"/> to release the file.
     /// </remarks>
     Task<RealtimeMediaStream> CreateLocalVideoStreamAsync(
@@ -91,7 +91,7 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
     /// <summary>Binds an application-owned source without taking ownership of its capture devices.</summary>
     Task<RealtimeMediaStream> CreateExternalVideoStreamAsync(
         IRealtimeExternalVideoSource source, RealtimeVideoFormat? videoFormat = null, CancellationToken cancellationToken = default);
-    /// <summary>Stops external frame delivery and clears the local preview after disconnection.</summary>
+    /// <summary>Stops external frame delivery and clears preview while no media is published.</summary>
     /// <returns>A task completing after the source releases its SDK receiver.</returns>
     Task StopExternalVideoStreamAsync();
 
@@ -130,12 +130,12 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
     /// <summary>
     /// Reads the applied uplink quality level.
     /// </summary>
-    /// <returns>The level, or null while the RTC connection is inactive.</returns>
+    /// <returns>The level, or null before publication or after disconnection.</returns>
     Task<RealtimeQualityLevel?> GetUplinkQualityLevelAsync();
     /// <summary>
     /// Reads the applied downlink quality level.
     /// </summary>
-    /// <returns>The level, or null while the RTC connection is inactive.</returns>
+    /// <returns>The level, or null before publication or after disconnection.</returns>
     Task<RealtimeQualityLevel?> GetDownlinkQualityLevelAsync();
     /// <summary>
     /// Applies an uplink quality target during generation.
@@ -200,21 +200,18 @@ public interface IXmaxRealtimeManaging : IAsyncDisposable
     /// <summary>Adjusts shared playback by up to ±5000 ms. Positive delays audio, negative delays video with audio present.</summary>
     Task SetRemotePlaybackOffsetAsync(int milliseconds);
 
-    /// <summary>Connects a local stream owned by this controller and returns the result stream.</summary>
-    /// <param name="localStream">The current local media stream.</param>
+    /// <summary>Creates the session and joins RTC without publishing local media.</summary>
     /// <param name="cancellationToken">Cancels this connection attempt.</param>
-    Task<RealtimeMediaStream> ConnectAsync(RealtimeMediaStream localStream, CancellationToken cancellationToken = default);
-    /// <summary>Starts or updates generation on the current connection.</summary>
-    /// <remarks>Connect a local stream first. Initial generation requires a context.</remarks>
-    /// <param name="context">Initial conditions, or null to reuse successful conditions.</param>
+    Task ConnectAsync(CancellationToken cancellationToken = default);
+    /// <summary>Updates the conditions of an active generation task.</summary>
+    /// <param name="context">New conditions, or null to reuse successful conditions.</param>
     /// <param name="faceRestoration">Whether to restore the original face for this request.</param>
-    /// <param name="safetyCheck">Enables safety checks for a new task. Null defaults to true in China
-    /// and false globally. Ignored when updating an active task.</param>
+    /// <param name="safetyCheck">Ignored for condition updates.</param>
     /// <param name="cancellationToken">Cancels this generation request.</param>
     Task StartGenerationAsync(
         GenerationContext? context = null, bool faceRestoration = false, bool? safetyCheck = null,
         CancellationToken cancellationToken = default);
-    /// <summary>Connects and generates using a specific local stream and returns the result stream.</summary>
+    /// <summary>Joins RTC if needed, publishes the local stream and returns the result stream after the first frame.</summary>
     /// <param name="localStream">The current local media stream.</param>
     /// <param name="context">Initial conditions, or null to reuse successful conditions.</param>
     /// <param name="faceRestoration">Whether to restore the original face for this request.</param>

@@ -11,6 +11,7 @@
 #pragma once
 #include "Foundation/Media/VideoFileReader.hpp"
 #include "Media/External/ExternalVideoController.hpp"
+#include <atomic>
 #include <condition_variable>
 #include <future>
 #include <thread>
@@ -18,9 +19,9 @@
 namespace xmax::detail {
 
 /**
- * A file source that holds the first frame for preview and paces playback during generation.
+ * A file source that plays continuously from preview until the local stream closes.
  *
- * The lifecycle queue owns the player and issues playback commands. Each worker owns one decoder.
+ * Preview and publication share one playback clock. Each worker owns one decoder.
  */
 class LocalVideoPlayer {
 
@@ -66,61 +67,11 @@ class LocalVideoPlayer {
     );
 
     /**
-     * Delivers the first frame once after the channel is bound and before the worker starts publishing.
+     * Delivers the first frame and starts both track workers on the same clock.
      */
     void preview();
 
-    /**
-     * Repeats the first frame while the connection waits for generation to start.
-     */
-    void prime();
-
-    /**
-     * Starts playback from the beginning of the file.
-     */
-    void play();
-
-    /**
-     * Suspends delivery while keeping the decoder open for another start.
-     */
-    void pause();
-
   private:
-
-    /**
-     * The worker's delivery state.
-     */
-    enum class Mode {
-
-        /**
-         * Waits for a playback command.
-         */
-        Paused,
-
-        /**
-         * Publishes the first frame without advancing the file.
-         */
-        Primed,
-
-        /**
-         * Delivers samples on the file timeline.
-         */
-        Playing,
-
-        /**
-         * Terminates the worker and releases the decoder.
-         */
-        Closed
-    };
-
-    /**
-     * Interrupts pending waits, including a previous request for the same mode.
-     *
-     * @param[in] mode The requested delivery state.
-     */
-    void change(
-        Mode mode
-    );
 
     /**
      * Determines the shared cycle length and retains the first frame for preview.
@@ -136,7 +87,7 @@ class LocalVideoPlayer {
     );
 
     /**
-     * Waits for a command and runs the selected track until stopped.
+     * Waits for preview to begin and runs the selected track until completion or closure.
      *
      * @param[in,out] reader The decoder owned by this thread.
      * @param[in] track The track responsible for video or audio delivery.
@@ -150,12 +101,10 @@ class LocalVideoPlayer {
      * Publishes frames at their file timestamps and holds the final frame for nonlooping input.
      *
      * @param[in,out] reader The video worker's decoder.
-     * @param[in] revision The command that started this playback.
      * @param[in] base The first cycle's start in microseconds since the player origin.
      */
     void play_video(
         VideoFileReader& reader,
-        uint64_t revision,
         int64_t base
     );
 
@@ -163,17 +112,15 @@ class LocalVideoPlayer {
      * Paces complete audio packets independently of video decoding on the shared clock.
      *
      * @param[in,out] reader The audio worker's decoder, possibly without an audio track.
-     * @param[in] revision The command that started this playback.
      * @param[in] base The first cycle's start in microseconds since the player origin.
      */
     void play_audio(
         VideoFileReader& reader,
-        uint64_t revision,
         int64_t base
     );
 
     /**
-     * Stops both tracks and reports the first playback error outside the command lock.
+     * Stops both tracks and reports the first playback error outside the playback lock.
      *
      * @param[in] error The decoder or publication error to forward to the lifecycle queue.
      */
@@ -207,7 +154,7 @@ class LocalVideoPlayer {
     std::thread video_worker_, audio_worker_;
 
     /**
-     * The shared monotonic origin retained across pauses and reconnects.
+     * The shared monotonic origin retained across connections.
      */
     const Clock::time_point origin_ = Clock::now();
 
@@ -232,34 +179,29 @@ class LocalVideoPlayer {
     bool loop_ = false;
 
     /**
-     * Serializes mode changes with frame delivery.
+     * Protects the start of playback and synchronizes shutdown with frame delivery.
      */
     std::mutex mutex_;
 
     /**
-     * Wakes the workers when a command interrupts a presentation deadline.
+     * Wakes the workers when preview starts or the player closes.
      */
     std::condition_variable wake_;
 
     /**
-     * The most recent command from the lifecycle queue.
+     * Whether preview has established the shared time origin for both tracks.
      */
-    Mode mode_ = Mode::Paused;
+    bool started_ = false;
 
     /**
-     * The command sequence used to invalidate work across waits and unlocked reads.
+     * Interrupts both workers on closure or a terminal decoder failure.
      */
-    std::atomic<uint64_t> revision_{0};
+    std::atomic<bool> closed_{false};
 
     /**
-     * The first frame in the negotiated output format, retained across reconnects.
+     * The first decoded frame, retained for nonlooping files until a second frame arrives.
      */
     Frame still_;
-
-    /**
-     * The last video timestamp in microseconds, initially negative and increasing across loops.
-     */
-    int64_t last_video_us_ = -1;
 };
 
 } // namespace xmax::detail

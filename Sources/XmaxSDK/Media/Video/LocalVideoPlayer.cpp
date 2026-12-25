@@ -56,7 +56,11 @@ LocalVideoPlayer::LocalVideoPlayer(
  * Wakes both workers and waits for their decoders to be released on the owning threads.
  */
 LocalVideoPlayer::~LocalVideoPlayer() {
-    change(Mode::Closed);
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        closed_ = true;
+        wake_.notify_all();
+    }
     if (audio_worker_.joinable())
         audio_worker_.join();
     if (video_worker_.joinable())
@@ -71,22 +75,6 @@ int64_t LocalVideoPlayer::now_us() const {
 }
 
 /**
- * Publishes one start time for both tracks before waking either worker.
- */
-void LocalVideoPlayer::change(
-    Mode mode
-) {
-    std::lock_guard<std::mutex> guard(mutex_);
-    if (mode_ == Mode::Closed)
-        return;
-    if (mode == Mode::Playing)
-        start_us_ = std::max(last_video_us_ + 1, now_us());
-    mode_ = mode;
-    ++revision_;
-    wake_.notify_all();
-}
-
-/**
  * Interrupts the other decoder before forwarding a terminal failure.
  */
 void LocalVideoPlayer::fail(
@@ -94,34 +82,11 @@ void LocalVideoPlayer::fail(
 ) {
     {
         std::lock_guard<std::mutex> guard(mutex_);
-        if (mode_ == Mode::Closed)
+        if (closed_.exchange(true))
             return;
-        mode_ = Mode::Closed;
-        ++revision_;
         wake_.notify_all();
     }
     failure_(std::move(error));
-}
-
-/**
- * Requests first-frame delivery while the connection is being established.
- */
-void LocalVideoPlayer::prime() {
-    change(Mode::Primed);
-}
-
-/**
- * Requests playback from the beginning of the file.
- */
-void LocalVideoPlayer::play() {
-    change(Mode::Playing);
-}
-
-/**
- * Suspends delivery without closing the readers.
- */
-void LocalVideoPlayer::pause() {
-    change(Mode::Paused);
 }
 
 /**
@@ -239,62 +204,51 @@ xmax_video_format LocalVideoPlayer::open(
 }
 
 /**
- * Submits the prepared frame before either worker receives a playback command.
+ * Starts the file timeline once, independently of room entry and generation.
  */
 void LocalVideoPlayer::preview() {
-    still_.timestamp_us = ++last_video_us_;
-    output_.push_owned(still_);
+    start_us_ = now_us();
+    still_.timestamp_us = start_us_;
+    if (loop_)
+        output_.push_owned(std::move(still_));
+    else
+        output_.push_owned(still_);
+
+    std::lock_guard<std::mutex> guard(mutex_);
+    started_ = true;
+    wake_.notify_all();
 }
 
 /**
- * Processes each command once, including when a nonlooping audio track finishes before video.
+ * Runs one decoder on the common preview timeline until the file ends or closes.
+ *
+ * @param[in,out] reader The decoder owned by this worker.
+ * @param[in] track The track this worker delivers.
  */
 void LocalVideoPlayer::run(
     VideoFileReader& reader,
     FileTrack track
 ) {
     std::unique_lock<std::mutex> lock(mutex_);
-    uint64_t seen = 0;
-    for (;;) {
-        const auto changed = [&] { return revision_ != seen; };
-        wake_.wait(
-            lock,
-            changed
+    wake_.wait(
+        lock,
+        [this] { return started_ || closed_; }
+    );
+    if (closed_)
+        return;
+    const auto base = start_us_;
+    lock.unlock();
+
+    if (track == FileTrack::Video)
+        play_video(
+            reader,
+            base
         );
-        if (mode_ == Mode::Closed)
-            return;
-
-        seen = revision_.load();
-        if (mode_ == Mode::Primed && track == FileTrack::Video) {
-            do {
-                last_video_us_ = std::max(last_video_us_ + 1, now_us());
-                still_.timestamp_us = last_video_us_;
-                output_.push_owned(still_);
-            } while (!wake_.wait_for(
-                lock,
-                milliseconds(200),
-                changed
-            ));
-        }
-        if (mode_ != Mode::Playing || changed())
-            continue;
-
-        const auto base = start_us_;
-        lock.unlock();
-        if (track == FileTrack::Video)
-            play_video(
-                reader,
-                seen,
-                base
-            );
-        else
-            play_audio(
-                reader,
-                seen,
-                base
-            );
-        lock.lock();
-    }
+    else
+        play_audio(
+            reader,
+            base
+        );
 }
 
 /**
@@ -302,12 +256,15 @@ void LocalVideoPlayer::run(
  */
 void LocalVideoPlayer::play_video(
     VideoFileReader& reader,
-    uint64_t revision,
     int64_t base
 ) {
-    const auto changed = [&] { return revision_ != revision; };
+    const auto closed = [this] { return closed_.load(); };
     const int64_t frame_interval = 1000000 / format_.fps;
-    int64_t next_video = base;
+    // Preview already consumed the first sample. Keep it for a nonlooping, single-frame file.
+    Frame last = std::move(still_);
+    bool got_video = true;
+    int64_t last_video = base;
+    int64_t next_video = base + frame_interval;
     const auto publish =
         [&](
             Frame frame,
@@ -317,22 +274,19 @@ void LocalVideoPlayer::play_video(
             if (wake_.wait_until(
                     lock,
                     origin_ + microseconds(pts),
-                    changed
+                    closed
                 ))
                 return false;
-            last_video_us_ = std::max(last_video_us_ + 1, pts);
-            frame.timestamp_us = last_video_us_;
+            last_video = std::max(last_video + 1, pts);
+            frame.timestamp_us = last_video;
             output_.push_owned(std::move(frame));
             return true;
         };
 
-    while (!changed()) {
-        reader.rewind();
-        bool got_video = false;
-        Frame last;
+    while (!closed()) {
         FileSample sample;
-        while (!changed() && reader.read(sample)) {
-            if (changed())
+        while (!closed() && reader.read(sample)) {
+            if (closed())
                 return;
             require(
                 sample.time_us >= 0 && sample.time_us <= reader.duration_us + 1000000,
@@ -359,7 +313,7 @@ void LocalVideoPlayer::play_video(
                 return;
             next_video = std::max(next_video + frame_interval, pts + frame_interval - 1000);
         }
-        if (changed())
+        if (closed())
             return;
         require(
             got_video,
@@ -376,13 +330,15 @@ void LocalVideoPlayer::play_video(
                 base += frame_interval;
             return;
         }
+        reader.rewind();
+        got_video = false;
     }
 }
 
 /**
  * Waits for one audio deadline without changing the process-wide timer resolution.
  *
- * Deadlines are at most one packet ahead, bounding the wait on pause or shutdown.
+ * Deadlines are at most one packet ahead, bounding the wait on shutdown.
  */
 class FileAudioTimer {
 
@@ -428,7 +384,7 @@ class FileAudioTimer {
   private:
 
     /**
-     * The worker's optional one-shot timer, released when the playback command ends.
+     * The worker's optional one-shot timer, released when playback ends.
      */
     std::unique_ptr<void, decltype(&CloseHandle)> timer_{
         CreateWaitableTimerExW(
@@ -447,22 +403,21 @@ class FileAudioTimer {
  */
 void LocalVideoPlayer::play_audio(
     VideoFileReader& reader,
-    uint64_t revision,
     int64_t base
 ) {
-    const Cancel changed = [&] { return revision_ != revision; };
+    const Cancel closed = [this] { return closed_.load(); };
     constexpr auto interval = FileAudioPacketizer::interval_us;
     FileAudioTimer timer;
     ExternalAudioPacket packet;
-    while (!changed()) {
+    while (!closed()) {
         reader.rewind();
         FileAudioPacketizer packets(reader);
         for (int64_t offset = 0; offset < cycle_us_; offset += interval) {
-            if (changed())
+            if (closed())
                 return;
             if (!packets.next(
                     packet,
-                    changed
+                    closed
                 ))
                 return;
 
@@ -470,7 +425,7 @@ void LocalVideoPlayer::play_audio(
             const auto target = origin_ + microseconds(packet.timestamp_us);
             timer.wait_until(target);
             std::lock_guard<std::mutex> guard(mutex_);
-            if (changed())
+            if (closed())
                 return;
             output_.push_file_audio(
                 packet,

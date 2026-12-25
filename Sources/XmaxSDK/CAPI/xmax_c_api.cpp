@@ -528,7 +528,7 @@ xmax_result XMAX_CALL xmax_realtime_disconnect_with_error(
 }
 
 /**
- * Updates a ready, disconnected camera's encoding format while retaining preview and device selection.
+ * Updates an unpublished camera's encoding format while retaining preview and device selection.
  *
  * @see xmax_realtime_update_camera_format in xmax.h for the public contract.
  */
@@ -1124,8 +1124,7 @@ void XMAX_CALL xmax_realtime_destroy(
  *
  * @return XMAX_OK on success, or a negative error code on failure. Use xmax_last_error for details.
  *
- * @note This call blocks; use a worker thread. Bind before connecting; binding stops the previous local
- * media input.
+ * @note This call blocks. Use a worker thread and bind the source before starting generation.
  */
 xmax_result XMAX_CALL xmax_realtime_prepare_external(
     xmax_realtime r,
@@ -1387,12 +1386,11 @@ xmax_result XMAX_CALL xmax_realtime_stop_media(
  * Creates a server session and joins RTC without starting generation.
  *
  * @param[in] r A non-null realtime controller handle.
- * @param[in] microphone A nonzero value enables the microphone when joining the room.
+ * @param[in] microphone Reserved for ABI compatibility. Pass zero.
  *
  * @return XMAX_OK on success, or a negative error code on failure. Use xmax_last_error for details.
  *
- * @note This call blocks; use a worker thread. Prepare local media first. The camera configuration's
- * microphone option also applies.
+ * @note This call blocks. Use a worker thread. Local media is published only at generation startup.
  */
 xmax_result XMAX_CALL xmax_realtime_connect(
     xmax_realtime r,
@@ -1402,7 +1400,8 @@ xmax_result XMAX_CALL xmax_realtime_connect(
         __func__,
         [&] {
             handle(r);
-            r->session->connect(microphone != 0);
+            (void)microphone;
+            r->session->connect();
         }
     );
 }
@@ -1657,7 +1656,7 @@ xmax_result XMAX_CALL xmax_realtime_get_quality(
  * @param[in] r A non-null realtime controller handle.
  * @param[in] c Non-null generation conditions whose strings remain valid until this synchronous call
  * returns.
- * @param[in] microphone A nonzero value enables the microphone when connecting.
+ * @param[in] microphone A nonzero value enables the microphone when publishing local media.
  *
  * @return XMAX_OK on success, or a negative error code on failure. Use xmax_last_error for details.
  *
@@ -1925,10 +1924,18 @@ xmax_result XMAX_CALL xmax_realtime_connect_stream_cancellable(
 ) {
     return protect(__func__, [&] {
         handle(realtime);
-        handle(remote_revision);
-        require(local_revision != 0, XMAX_INVALID_ARGUMENT, "A local stream revision is required");
-        const CallbackCancellation cancellation(cancel, user_data);
-        *remote_revision = realtime->session->connect(false, local_revision, cancellation.predicate());
+        require(
+            !local_revision || local_revision == realtime->session->local_stream_revision(),
+            XMAX_INVALID_STATE,
+            "The local media stream has been replaced"
+        );
+        const CallbackCancellation cancellation(
+            cancel,
+            user_data
+        );
+        realtime->session->connect(cancellation.predicate());
+        if (remote_revision)
+            *remote_revision = 0;
     });
 }
 
@@ -2008,7 +2015,7 @@ xmax_result XMAX_CALL xmax_realtime_start_generation(
             face_restoration == -1 ? std::nullopt : std::optional<bool>(face_restoration != 0),
             local_revision != 0,
             cancellation.predicate(),
-            update_only != 0,
+            update_only != 0 || local_revision == 0,
             safety_check == -1 ? std::nullopt : std::optional<bool>(safety_check != 0)
         );
     });

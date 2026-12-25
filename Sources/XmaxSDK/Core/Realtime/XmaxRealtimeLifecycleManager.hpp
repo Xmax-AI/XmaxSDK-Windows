@@ -107,6 +107,11 @@ class XmaxRealtimeLifecycleManager {
         std::optional<TerminationScope> failure_scope;
 
         /**
+         * Whether a replacement task can reuse fully activated local media.
+         */
+        bool publication_ready = false;
+
+        /**
          * The worker's deadline for a new generation, unbounded for other operations.
          */
         Clock::time_point deadline = Clock::time_point::max();
@@ -176,6 +181,13 @@ class XmaxRealtimeLifecycleManager {
         void failure_scope(
             TerminationScope scope
         ) const;
+
+        /**
+         * Allows a replacement generation to reuse the room after local delivery has started.
+         */
+        void publication_ready() const {
+            lease_->publication_ready = true;
+        }
 
         /**
          * Returns a cancellation predicate that retains this operation's validity record.

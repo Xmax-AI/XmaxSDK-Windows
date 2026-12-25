@@ -2060,7 +2060,7 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_disconnect_with_error(
 );
 
 /**
- * Updates a ready, disconnected camera's encoding format while retaining preview and device selection.
+ * Updates an unpublished camera's encoding format while retaining preview and device selection.
  *
  * @param[in] realtime The realtime handle.
  * @param[in] format The new model-supported format; existing bitrate and encoding preferences are retained.
@@ -2462,8 +2462,7 @@ XMAX_API void XMAX_CALL xmax_realtime_destroy(
  *
  * @return XMAX_OK on success, or a negative error code on failure. Use xmax_last_error for details.
  *
- * @note This call blocks; use a worker thread. Bind before connecting; binding stops the previous local
- * media input.
+ * @note This call blocks. Use a worker thread and bind the source before starting generation.
  */
 XMAX_API xmax_result XMAX_CALL
 xmax_realtime_prepare_external(
@@ -2475,7 +2474,7 @@ xmax_realtime_prepare_external(
  * Creates local camera media and waits for its first real frame without creating a cloud session.
  * Camera preview/publication mirroring and initial microphone selection are committed together.
  * Bind the local video output to a view; release camera resources through stop_media or close.
- * Windows validates microphone access and the selected recording endpoint when connecting RTC.
+ * Microphone capture starts only when publishing the local stream.
  *
  * @param[in] realtime The realtime controller.
  * @param[in] options The sized camera creation options.
@@ -2504,7 +2503,7 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_switch_camera(
 );
 
 /**
- * Releases local capture and input bindings after disconnection.
+ * Releases local capture and input bindings while no media is published.
  *
  * @param[in] realtime A non-null realtime controller handle.
  *
@@ -2520,12 +2519,11 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_stop_media(
  * Creates a server session and joins RTC without starting generation.
  *
  * @param[in] realtime A non-null realtime controller handle.
- * @param[in] use_microphone A nonzero value enables the microphone when joining the room.
+ * @param[in] use_microphone Reserved for ABI compatibility. Pass zero.
  *
  * @return XMAX_OK on success, or a negative error code on failure. Use xmax_last_error for details.
  *
- * @note This call blocks; use a worker thread. Prepare local media first. The camera configuration's
- * microphone option also applies.
+ * @note This call blocks. Use a worker thread. Local media is published only at generation startup.
  */
 XMAX_API xmax_result XMAX_CALL xmax_realtime_connect(
     xmax_realtime realtime,
@@ -2687,7 +2685,7 @@ xmax_realtime_get_quality(
  * @param[in] realtime A non-null realtime controller handle.
  * @param[in] context Non-null generation conditions whose strings remain valid until this synchronous call
  * returns.
- * @param[in] use_microphone A nonzero value enables the microphone when connecting.
+ * @param[in] use_microphone A nonzero value enables the microphone when publishing local media.
  *
  * @return XMAX_OK on success, or a negative error code on failure. Use xmax_last_error for details.
  *
@@ -2841,7 +2839,7 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_get_local_stream_revision(
 );
 
 /**
- * Connects with a specific local stream and returns the result stream revision.
+ * Joins the room without publishing. Pass zero for local_revision and NULL for remote_revision.
  */
 XMAX_API xmax_result XMAX_CALL xmax_realtime_connect_stream(
     xmax_realtime realtime,
@@ -2871,11 +2869,11 @@ typedef int32_t (XMAX_CALL *xmax_cancellation_fn)(
 );
 
 /**
- * Connects using a ready local stream, with cancellation scoped to this connection attempt.
+ * Joins the room without publishing, with cancellation scoped to this connection attempt.
  *
  * @param[in] realtime The realtime controller.
- * @param[in] local_revision The ready local stream revision.
- * @param[out] remote_revision Receives the result stream revision on success.
+ * @param[in] local_revision Zero, or an existing local revision to validate for legacy callers.
+ * @param[out] remote_revision Optional legacy output. Receives zero on success.
  * @param[in] cancel An optional cooperative cancellation callback.
  * @param[in] user_data The context borrowed until this call returns.
  * @return XMAX_OK on success, XMAX_CANCELLED after cancellation cleanup, or another SDK error.
@@ -2889,13 +2887,13 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_connect_stream_cancellable(
 );
 
 /**
- * Starts or updates generation using an open connection or a supplied local stream.
+ * Starts generation with a supplied local stream or updates an active task.
  *
  * This call blocks until startup or the update completes. A failed or cancelled condition update
  * keeps the active connection.
  *
  * @param[in] realtime The realtime controller.
- * @param[in] local_revision A ready local stream revision, or zero to require an open connection.
+ * @param[in] local_revision A ready local stream revision, or zero to update an active task only.
  * @param[in] context The sized generation conditions, or null to reuse the last successful conditions.
  * @param[in] face_restoration Zero or one to override face restoration, or -1 to use the conditions' value.
  * @param[out] remote_revision Receives the active result stream revision on success.
@@ -2919,7 +2917,7 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_start_generation_cancellable(
  * Starts generation with a task-specific safety setting or updates the current task's conditions.
  *
  * @param[in] realtime The realtime controller.
- * @param[in] local_revision A ready local stream revision, or zero to require an open connection.
+ * @param[in] local_revision A ready local stream revision, or zero to update an active task only.
  * @param[in] context The generation conditions, or NULL to reuse the last successful conditions.
  * @param[in] face_restoration Zero or one to override face restoration, or -1 to use the conditions' value.
  * @param[in] safety_check One to enable safety checks, zero to disable them, or -1 for the environment
@@ -2945,7 +2943,7 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_start_generation(
 /**
  * Creates a camera binding once capture starts. A missing first frame is reported asynchronously.
  *
- * The stream can connect before the preview is attached.
+ * Generation can start before the preview is attached.
  *
  * @param[in] realtime The realtime controller.
  * @param[in] options The sized camera options.
@@ -2959,7 +2957,7 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_create_local_camera_stream_with_enc
 );
 
 /**
- * Updates camera dimensions, frame rate, and encoder overrides while disconnected.
+ * Updates camera dimensions, frame rate, and encoder overrides before publication.
  *
  * @param[in] realtime The realtime controller.
  * @param[in] format The supported camera dimensions and frame rate.
@@ -3575,7 +3573,7 @@ XMAX_API void XMAX_CALL xmax_media_frame_release(
 /**
  * Binds external input and returns a receiver scoped to this source's lifetime.
  *
- * @param[in] realtime The controller, disconnected and either idle or media-ready.
+ * @param[in] realtime An idle or media-ready controller, or a connected controller with no local source.
  * @param[in] format The external input's exact dimensions and frame rate, copied during this call.
  * @param[out] out_sink Receives an owned source receiver; cleared to NULL on failure.
  *
@@ -3682,7 +3680,7 @@ typedef char xmax_require_32bit_enums
 /**
  * Binds caller-owned video with optional PCM and returns a source-scoped receiver.
  *
- * @param[in] realtime The controller, disconnected and either idle or media-ready.
+ * @param[in] realtime An idle or media-ready controller, or a connected controller with no local source.
  * @param[in] config The fixed source declaration; has_audio disables microphone capture for this source.
  * @param[out] out_sink Receives an owned receiver, or NULL on failure.
  *
@@ -3698,11 +3696,11 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_bind_external_media(
 );
 
 /**
- * Prepares an external video stream on an idle controller and returns a source-scoped receiver.
+ * Prepares an external video stream before publication and returns a source-scoped receiver.
  * Install frame delivery and call xmax_external_frame_sink_complete_startup to publish READY.
  * The receiver can accept frames while the controller is preparing.
  *
- * @param[in] realtime The idle realtime controller.
+ * @param[in] realtime The realtime controller with no local stream bound.
  * @param[in] source The source dimensions, frame rate and optional PCM declaration.
  * @param[in] processing_format Optional processing target. NULL uses the source format.
  * @param[out] resolved_format Receives the processing format aligned to the model area limits.
@@ -3836,18 +3834,18 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_get_microphone_enabled(
 );
 
 /**
- * Stops camera capture after disconnection. External input is unaffected.
+ * Stops camera capture while no media is published. External input is unaffected.
  *
- * @param[in] realtime The disconnected realtime controller.
+ * @param[in] realtime The realtime controller with no active publication.
  */
 XMAX_API xmax_result XMAX_CALL xmax_realtime_stop_local_camera_stream(
     xmax_realtime realtime
 );
 
 /**
- * Stops external input after disconnection. Camera input is unaffected.
+ * Stops external input while no media is published. Camera input is unaffected.
  *
- * @param[in] realtime The disconnected realtime controller.
+ * @param[in] realtime The realtime controller with no active publication.
  */
 XMAX_API xmax_result XMAX_CALL xmax_realtime_stop_external_video_stream(
     xmax_realtime realtime
@@ -3915,7 +3913,7 @@ typedef struct xmax_camera_stream_options {
     /** Recording endpoint ID required only for device selection. */
     const char* microphone_device_id;
     /**
-     * Finite, non-negative camera warmup in milliseconds from the start of each connection.
+     * Finite, non-negative warmup in milliseconds from the later of camera setup and connection startup.
      * Room entry can proceed during warmup. Local audio and video frames wait until it ends.
      */
     double warmup_ms;
@@ -3924,14 +3922,14 @@ typedef struct xmax_camera_stream_options {
 } xmax_camera_stream_options;
 
 /**
- * Prepares a local video file for preview while the controller is idle.
+ * Starts local video playback for preview.
  *
  * Blocks until the first frame is decoded or preparation fails. XmaxSDK derives the output format from
- * the file and the selected model. Preview holds the first frame without opening a cloud session.
- * Generation starts playback from the beginning. Disconnecting pauses playback and retains the file.
+ * the file and the selected model. Preview starts playback without requiring a cloud session.
+ * Generation publishes from the current position. Disconnecting retains playback.
  * Close the controller to release the file before replacing it.
  *
- * @param[in] realtime The idle realtime controller.
+ * @param[in] realtime The realtime controller with no local stream bound.
  * @param[in] file A nonempty UTF-8 path to a local file. The path string is borrowed for this call.
  * @param[in] loop Pass 1 to repeat the video or 0 to hold the last frame at the end.
  * @param[in] include_audio Pass 1 to publish file audio or silence if absent, or 0 for video only.

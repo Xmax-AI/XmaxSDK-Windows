@@ -65,7 +65,7 @@ class XmaxRealtimeManager {
      * @param[in] format The input dimensions and frame rate; see xmax_video_format for limits.
      * @param[in] has_audio Whether the source provides PCM upload without microphone capture.
      *
-     * @param[in] processing_format The resolved processing format. When present, the controller must be idle.
+     * @param[in] processing_format The optional resolved processing format.
      * @return The revision identifying this external source binding.
      */
     uint64_t prepare(
@@ -90,7 +90,7 @@ class XmaxRealtimeManager {
      * @param[in] prompt The generation prompt, encoded as UTF-8.
      * @param[in] reference A reference image path or service-supported URL; empty omits the reference.
      * @param[in] face Whether to enable face restoration for generation.
-     * @param[in] microphone Whether to start microphone capture when joining the RTC room.
+     * @param[in] microphone Whether to capture microphone audio during publication.
      */
     void start(
         std::string prompt,
@@ -175,9 +175,9 @@ class XmaxRealtimeManager {
      *
      * @param[in] device The UTF-8 camera identifier; an empty string selects the default camera.
      * @param[in] format The input dimensions and frame rate; see xmax_video_format for limits.
-     * @param[in] microphone Whether to start microphone capture when joining the RTC room.
+     * @param[in] microphone Whether to capture microphone audio during publication.
      * @param[in] mirror Whether to mirror local preview and camera publication.
-     * @param[in] microphone_device The recording endpoint used on connection; empty follows the default input.
+     * @param[in] microphone_device The recording endpoint used for publication; empty follows the default input.
      * @param[in] wait_for_preview Whether to wait for a bound preview before publishing ready.
      */
     void create_local_camera_stream(
@@ -195,13 +195,13 @@ class XmaxRealtimeManager {
     void complete_camera_preview(uint64_t revision);
 
     /**
-     * Prepares a file on an idle controller and publishes readiness after binding its first frame.
+     * Starts local playback as soon as the first frame is ready, independently of room entry.
      *
      * @param[in] path The UTF-8 path to the local video file.
      * @param[in] loop Whether to repeat the file when playback reaches the end.
      * @param[in] include_audio Whether to publish audio, using silence for a file without an audio track.
      * @param[in] factory Creates each track decoder on its owning playback thread.
-     * @throws Error If the controller is not idle, startup fails or the operation is cancelled.
+     * @throws Error If a source is already bound, startup fails or the operation is cancelled.
      */
     void create_local_video_stream(
         const std::string& path,
@@ -231,20 +231,15 @@ class XmaxRealtimeManager {
     /** Selects which local media kind a stop request can release. */
     enum class StopMediaSource { Any, Camera, External };
 
-    /** Releases the requested local capture or input binding after disconnection. */
+    /** Releases the requested local capture or input binding while no media is published. */
     void stop_media(StopMediaSource source = StopMediaSource::Any);
 
     /**
-     * Creates a server session and joins RTC without starting generation.
+     * Enters the room without selecting a local stream or creating a result stream.
      *
-     * @param[in] microphone Whether to start microphone capture when joining the RTC room.
-     * @param[in] local_revision A nonzero revision requires this specific local binding.
-     * @param[in] caller_cancelled An optional cancellation predicate scoped to this connection attempt.
-     * @return The remote stream revision for the connected room.
+     * @param[in] caller_cancelled Optional cancellation for this connection attempt.
      */
-    uint64_t connect(
-        bool microphone,
-        uint64_t local_revision = 0,
+    void connect(
         Cancel caller_cancelled = {}
     );
 
@@ -425,7 +420,7 @@ class XmaxRealtimeManager {
     }
 
     /**
-     * Updates a ready, disconnected camera's encoding format, attempting to restore the previous format on
+     * Updates an unpublished camera's encoding format, attempting to restore the previous format on
      * failure.
      *
      * @param[in] format The target dimensions and frame rate supported by the model.
@@ -595,6 +590,11 @@ class XmaxRealtimeManager {
     std::optional<CameraStreamSettings> camera_stream_settings_;
 
     /**
+     * The later of explicit room entry and camera preparation, for the remaining publication warmup.
+     */
+    Clock::time_point camera_warmup_start_{};
+
+    /**
      * Whether the external receiver is installed and waiting for source startup to finish.
      */
     std::atomic<bool> external_start_pending_{false};
@@ -671,7 +671,7 @@ class XmaxRealtimeManager {
      * Replaces an unfinished generation request, then executes after its cleanup on the lifecycle queue.
      *
      * @param[in] context Conditions to commit on success; an empty value reuses the last committed conditions.
-     * @param[in] microphone Whether to enable microphone capture if a connection must be created.
+     * @param[in] microphone Whether to capture microphone audio when publishing local media.
      * @param[in] safety_check The task-specific override, independent of cached conditions.
      */
     uint64_t request_generation(
@@ -744,17 +744,33 @@ class XmaxRealtimeManager {
     );
 
     /**
-     * Creates a server session and joins RTC, rolling back allocated resources on cancellation or failure.
+     * Creates a server session and joins RTC independently of local media.
      *
-     * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
-     * @param[in] token Guards the connection and carries the deadline for an implicit connection.
-     * @param[in] microphone Whether to start microphone capture when joining the RTC room.
+     * @param[in] cancel The cooperative cancellation predicate.
+     * @param[in] token Guards the connection and any enclosing startup deadline.
      */
     void connect_impl(
+        const Cancel& cancel,
+        const XmaxRealtimeLifecycleManager::Token& token
+    );
+
+    /**
+     * Prepares and publishes the selected stream, joining the room first if required.
+     *
+     * @param[in] cancel The cooperative cancellation predicate.
+     * @param[in] token Guards the generation request.
+     * @param[in] microphone Whether the caller explicitly requested microphone capture.
+     */
+    void publish_impl(
         const Cancel& cancel,
         const XmaxRealtimeLifecycleManager::Token& token,
         bool microphone
     );
+
+    /**
+     * Reports whether a new local source can be prepared without disturbing an existing room.
+     */
+    bool can_prepare_media() const;
 
     /** Reports whether the local source can be published, independently of camera preview attachment. */
     bool can_connect() const;

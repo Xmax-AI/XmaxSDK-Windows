@@ -114,13 +114,9 @@ class TrtcRtcManager final : public NativeRtcManager,
 
     /**
      * Prepares the TRTC engine and external inputs. TRTC uses the application ID at room entry.
-     *
-     * @param[in] encoding The initial uplink video settings.
      */
     void initialize_engine(
-        const std::string&,
-        VideoEncodingConfiguration encoding,
-        bool
+        const std::string&
     ) override {
         cloud_ = getTRTCShareInstance();
         require(
@@ -143,7 +139,6 @@ class TrtcRtcManager final : public NativeRtcManager,
             cloud_->setAudioFrameCallback(this),
             "setAudioFrameCallback"
         );
-        configure_video_encoding(encoding);
     }
 
     /**
@@ -168,7 +163,9 @@ class TrtcRtcManager final : public NativeRtcManager,
     }
 
     /**
-     * Starts local publication once room entry succeeds.
+     * Starts local publication for the first generation in this room.
+     *
+     * @param[in] audio Whether the local source supplies PCM.
      */
     void publish(
         bool audio

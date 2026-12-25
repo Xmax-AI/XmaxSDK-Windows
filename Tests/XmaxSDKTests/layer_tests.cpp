@@ -76,9 +76,10 @@ static void stream_without_core() {
     StreamController stream([rtc] { return rtc; });
     const auto video_settings = stream.prepare(xmax::RtcProvider::agora, {1920, 1080, 30});
     stream.allocate();
-    stream.initialize_engine(video_settings, true);
+    stream.initialize_engine();
     const auto cancel = [] { return false; };
-    stream.join({"app", "room", "user", "token", "bot"}, true, {}, cancel);
+    stream.join({"app", "room", "user", "token", "bot"}, {}, cancel);
+    stream.publish(video_settings, true);
     CHECK(rtc->encoding.format.width == 1728 && rtc->encoding.format.height == 972 && rtc->encoding.format.fps == 24);
     CHECK(rtc->encoding.minimum_bitrate == 500);
     CHECK(rtc->audio_published && rtc->remote_volume == 0 && rtc->observing_media);
@@ -136,9 +137,10 @@ static void generation_frame_ids() {
     StreamController stream([rtc] { return rtc; });
     const auto video_settings = stream.prepare(xmax::RtcProvider::agora, {1920, 1080, 30});
     stream.allocate();
-    stream.initialize_engine(video_settings, false);
+    stream.initialize_engine();
     const auto cancel = [] { return false; };
-    stream.join({"app", "room", "user", "token", "bot"}, false, {}, cancel);
+    stream.join({"app", "room", "user", "token", "bot"}, {}, cancel);
+    stream.publish(video_settings, false);
     stream.push(Frame{});
     CHECK(rtc->marking.empty());
 
@@ -224,13 +226,13 @@ static void frame_rejection_recovery() {
     const auto join = [&] {
         const auto video_settings = stream.prepare(xmax::RtcProvider::agora, {1920, 1080, 30});
         stream.allocate();
-        stream.initialize_engine(video_settings, true);
+        stream.initialize_engine();
         stream.join(
             {"app", "room", "user", "token", "bot"},
-            true,
             listener,
             [] { return false; }
         );
+        stream.publish(video_settings, true);
     };
     join();
     rtc->video_result = XMAX_MEDIA_ERROR;
@@ -339,9 +341,10 @@ static void deadline_and_equal_downlink_dimensions() {
     stream.adaptive(false);
     const auto video_settings = stream.prepare(xmax::RtcProvider::agora, {1920, 240, 90});
     stream.allocate();
-    stream.initialize_engine(video_settings, false);
+    stream.initialize_engine();
     const auto cancel = [] { return false; };
-    stream.join({"app", "room", "user", "token", "bot"}, false, {}, cancel);
+    stream.join({"app", "room", "user", "token", "bot"}, {}, cancel);
+    stream.publish(video_settings, false);
     expect_error(XMAX_TIMEOUT, [&] { stream.start("p", "", false, true, cancel, Clock::now()); });
     CHECK(rtc->messages_count() == 0);
     stream.start("p", "", false, true, cancel);

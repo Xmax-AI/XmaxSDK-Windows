@@ -16,23 +16,15 @@ namespace Xmax.SDK;
 
 internal sealed partial class XmaxRealtime
 {
-    /// <summary>Connects a local stream owned by this controller and returns the result stream.</summary>
-    /// <param name="localStream">The current local media stream.</param>
+    /// <summary>Creates the session and joins RTC without publishing local media.</summary>
     /// <param name="cancellationToken">Cancels this connection attempt.</param>
-    public Task<RealtimeMediaStream> ConnectAsync(
-        RealtimeMediaStream localStream,
-        CancellationToken cancellationToken = default
-    )
-    {
-        ValidateLocalStream(localStream);
-        return operations.Run(value => ConnectStream(value, localStream.Revision, cancellationToken), cancellationToken);
-    }
+    public Task ConnectAsync(CancellationToken cancellationToken = default) =>
+        operations.Run(value => ConnectRoom(value, cancellationToken), cancellationToken);
 
-    /// <summary>Starts or updates generation on the current connection.</summary>
-    /// <remarks>Connect a local stream first. Initial generation requires a context.</remarks>
-    /// <param name="context">Initial conditions, or null to reuse successful conditions.</param>
+    /// <summary>Updates the conditions of an active generation task.</summary>
+    /// <param name="context">New conditions, or null to reuse successful conditions.</param>
     /// <param name="faceRestoration">Whether to restore the original face for this request.</param>
-    /// <param name="safetyCheck">Overrides the environment default for a new task. Ignored for updates.</param>
+    /// <param name="safetyCheck">Ignored for condition updates.</param>
     /// <param name="cancellationToken">Cancels this generation request.</param>
     public Task StartGenerationAsync(
         GenerationContext? context = null,
@@ -47,7 +39,7 @@ internal sealed partial class XmaxRealtime
             return revision;
         }, cancellationToken);
 
-    /// <summary>Connects and generates using a specific local stream and returns the result stream.</summary>
+    /// <summary>Joins RTC if needed, publishes the local stream and returns the result stream after the first frame.</summary>
     /// <param name="localStream">The current local media stream.</param>
     /// <param name="context">Initial conditions, or null to reuse successful conditions.</param>
     /// <param name="faceRestoration">Whether to restore the original face for this request.</param>
@@ -83,18 +75,17 @@ internal sealed partial class XmaxRealtime
             throw new ArgumentException("A local stream owned by this controller is required.", nameof(localStream));
     }
 
-    private unsafe RealtimeMediaStream ConnectStream(nint value, ulong revision, CancellationToken token)
+    private static unsafe int ConnectRoom(nint value, CancellationToken token)
     {
-        ulong remote;
         var cancellation = GCHandle.Alloc(token);
         try
         {
             int result = NativeMethods.xmax_realtime_connect_stream_cancellable(
-                value, revision, &remote, &IsRequestCancelled, (void*)GCHandle.ToIntPtr(cancellation)
+                value, 0, null, &IsRequestCancelled, (void*)GCHandle.ToIntPtr(cancellation)
             );
             if (result < 0) token.ThrowIfCancellationRequested();
             NativeError.Check(result);
-            return CreateRemoteStream(value, remote);
+            return result;
         }
         finally { cancellation.Free(); }
     }
@@ -124,7 +115,7 @@ internal sealed partial class XmaxRealtime
             int result = NativeMethods.xmax_realtime_start_generation(
                 value, revision, context is null ? null : &native, faceRestoration ? 1 : 0,
                 safetyCheck switch { true => 1, false => 0, null => -1 },
-                &remote, 0, &IsRequestCancelled, (void*)GCHandle.ToIntPtr(cancellation));
+                &remote, revision == 0 ? 1 : 0, &IsRequestCancelled, (void*)GCHandle.ToIntPtr(cancellation));
             if (result < 0) cancellationToken.ThrowIfCancellationRequested();
             NativeError.Check(result);
             return remote;

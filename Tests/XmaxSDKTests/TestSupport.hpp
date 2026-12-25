@@ -78,8 +78,11 @@ struct FakeHttp : Http {
     }
 };
 struct FakeRtc : RtcManaging {
-    void initialize_engine(const std::string&, VideoEncodingConfiguration config, bool) override {
-        encoding = config;
+    void initialize_engine(const std::string&) override {}
+    std::atomic<int> publications{0};
+    void publish(bool audio) override {
+        ++publications;
+        audio_published = audio;
     }
     xmax::RtcProvider provider() const noexcept override { return xmax::RtcProvider::agora; }
     std::atomic<int> joins{0}, leaves{0}, pushes{0};
@@ -100,17 +103,14 @@ struct FakeRtc : RtcManaging {
         std::lock_guard<std::mutex> lock(mutex);
         audio_packets.push_back(packet);
     }
-    void join_room(const RtcRoomJoinConfiguration&, bool publish_audio, RtcEventListener cb,
+    void join_room(const RtcRoomJoinConfiguration&, RtcEventListener cb,
               const Cancel& cancel) override {
         callbacks = std::move(cb);
-        audio_published = publish_audio;
         ++joins;
         joined = true;
         while (block_join && !cancel())
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         require(!cancel(), XMAX_CANCELLED, "Join cancelled");
-        if (callbacks.publishing)
-            callbacks.publishing();
     }
     void send_room_message(const std::string& s) override {
         std::optional<json> message;

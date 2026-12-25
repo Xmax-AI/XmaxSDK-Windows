@@ -46,7 +46,6 @@ void NativeRtcManager::check(
 
 void NativeRtcManager::join_room(
     const RtcRoomJoinConfiguration& room,
-    bool audio,
     RtcEventListener listener,
     const Cancel& cancel
 ) {
@@ -68,14 +67,11 @@ void NativeRtcManager::join_room(
         std::unique_lock lock(mutex_);
         wait(lock, cancel, Clock::now() + std::chrono::seconds(15), false);
         lock.unlock();
-        if (listener_.publishing)
-            listener_.publishing();
         {
             std::lock_guard engine(engine_mutex_);
             set_playback_volume(volume_);
             playback_ready_ = true;
         }
-        publish(audio);
         audio_worker_ = std::thread([this] { audio_loop(); });
     } catch (...) {
         leave_room();

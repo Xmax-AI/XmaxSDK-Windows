@@ -189,13 +189,18 @@ void XmaxRealtimeManager::complete_state(
     );
 }
 
+bool XmaxRealtimeManager::can_prepare_media() const {
+    return lifecycle_.state() == XMAX_IDLE ||
+           (lifecycle_.state() == XMAX_CONNECTED && !stream_.publishing() && !media_.external().bound());
+}
+
 /**
  * Binds external video input and enters the media-ready state.
  *
  * @param[in] format The input dimensions and frame rate; see xmax_video_format for limits.
  * @param[in] has_audio Whether the source provides PCM upload without microphone capture.
  *
- * @param[in] processing_format The resolved processing format. When present, the controller must be idle.
+ * @param[in] processing_format The optional resolved processing format.
  * @return The revision identifying this external source binding.
  */
 uint64_t XmaxRealtimeManager::prepare(
@@ -209,7 +214,7 @@ uint64_t XmaxRealtimeManager::prepare(
         OperationKind::Media,
         [this, format, has_audio, processing_format, encoding, &binding](const Lifecycle::Token& token) {
             require(
-                lifecycle_.state() == XMAX_IDLE || (!processing_format && lifecycle_.state() == XMAX_READY),
+                can_prepare_media() || (!processing_format && lifecycle_.state() == XMAX_READY),
                 XMAX_INVALID_STATE,
                 "Stop existing local media before creating an external stream"
             );
@@ -220,7 +225,8 @@ uint64_t XmaxRealtimeManager::prepare(
             token.failure_scope(Scope::All);
             errors_.reset();
             external_start_pending_ = processing_format.has_value();
-            change_state(XMAX_PREPARING);
+            if (lifecycle_.state() != XMAX_CONNECTED)
+                change_state(XMAX_PREPARING);
             if (processing_format) {
                 stream_.mirror(false);
                 render_.mirror(false, mirror_.remote_view != 0);
@@ -237,8 +243,11 @@ uint64_t XmaxRealtimeManager::prepare(
             if (encoding)
                 stream_.encoding(*encoding);
             binding = media_epoch_;
-            if (!processing_format)
-                complete_state(XMAX_READY, token);
+            if (!processing_format && lifecycle_.state() != XMAX_CONNECTED)
+                complete_state(
+                    XMAX_READY,
+                    token
+                );
         }
     );
     return binding;
@@ -257,7 +266,7 @@ void XmaxRealtimeManager::create_local_video_stream(
         OperationKind::Media,
         [&](const Lifecycle::Token& token) {
             require(
-                lifecycle_.state() == XMAX_IDLE,
+                can_prepare_media(),
                 XMAX_INVALID_STATE,
                 "Stop existing local media before opening a file"
             );
@@ -269,7 +278,8 @@ void XmaxRealtimeManager::create_local_video_stream(
 
             token.failure_scope(Scope::All);
             errors_.reset();
-            change_state(XMAX_PREPARING);
+            if (lifecycle_.state() != XMAX_CONNECTED)
+                change_state(XMAX_PREPARING);
             bind_local();
             const auto binding = media_epoch_.load();
 
@@ -307,10 +317,11 @@ void XmaxRealtimeManager::create_local_video_stream(
                 binding,
                 include_audio
             );
-            complete_state(
-                XMAX_READY,
-                token
-            );
+            if (lifecycle_.state() != XMAX_CONNECTED)
+                complete_state(
+                    XMAX_READY,
+                    token
+                );
         }
     );
 }
@@ -327,15 +338,17 @@ void XmaxRealtimeManager::complete_external_stream(
         OperationKind::Media,
         [this, binding](const Lifecycle::Token& token) {
             require(
-                external_start_pending_ && lifecycle_.state() == XMAX_PREPARING && requesting(binding),
+                external_start_pending_ && requesting(binding) &&
+                    (lifecycle_.state() == XMAX_PREPARING || lifecycle_.state() == XMAX_CONNECTED),
                 XMAX_INVALID_STATE,
                 "The external stream is no longer pending startup"
             );
-            complete_state(
-                XMAX_READY,
-                token,
-                [this] { external_start_pending_ = false; }
-            );
+            external_start_pending_ = false;
+            if (lifecycle_.state() != XMAX_CONNECTED)
+                complete_state(
+                    XMAX_READY,
+                    token
+                );
         }
     );
 }
@@ -505,7 +518,7 @@ void XmaxRealtimeManager::push(
 
 
 /**
- * Releases local capture and input bindings after disconnection.
+ * Releases local capture and input bindings while no media is published.
  */
 void XmaxRealtimeManager::stop_media(StopMediaSource source) {
     lifecycle_.run(
@@ -513,6 +526,7 @@ void XmaxRealtimeManager::stop_media(StopMediaSource source) {
         [this, source](const Lifecycle::Token& token) {
             require(
                 lifecycle_.state() == XMAX_IDLE || lifecycle_.state() == XMAX_READY ||
+                    (lifecycle_.state() == XMAX_CONNECTED && !stream_.publishing()) ||
                     ((external_start_pending_ || camera_preview_pending_) && lifecycle_.state() == XMAX_PREPARING),
                 XMAX_INVALID_STATE,
                 "Disconnect before stopping local media"
@@ -525,25 +539,24 @@ void XmaxRealtimeManager::stop_media(StopMediaSource source) {
             unbind_local();
             token.ensure_current();
             errors_.reset();
-            complete_state(
-                XMAX_IDLE,
-                token
-            );
+            if (lifecycle_.state() != XMAX_CONNECTED)
+                complete_state(
+                    XMAX_IDLE,
+                    token
+                );
         }
     );
 }
 
 /**
- * Creates a server session and joins RTC, rolling back allocated resources on cancellation or failure.
+ * Creates a server session and joins RTC independently of local media.
  *
- * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
- * @param[in] token Guards the connection and carries the deadline for an implicit connection.
- * @param[in] microphone Whether to start microphone capture when joining the RTC room.
+ * @param[in] cancel The cooperative cancellation predicate.
+ * @param[in] token Guards the connection and any enclosing startup deadline.
  */
 void XmaxRealtimeManager::connect_impl(
     const Cancel& cancel,
-    const Lifecycle::Token& token,
-    bool microphone
+    const Lifecycle::Token& token
 ) {
     const auto epoch = lifecycle_.epoch();
     const auto deadline = token.deadline();
@@ -558,11 +571,6 @@ void XmaxRealtimeManager::connect_impl(
 
     check_connection();
     require(
-        can_connect(),
-        XMAX_INVALID_STATE,
-        "Prepare local media before connecting"
-    );
-    require(
         !api_->config().key.empty(),
         XMAX_INVALID_API_KEY,
         "An Xmax API Key is required"
@@ -571,30 +579,8 @@ void XmaxRealtimeManager::connect_impl(
     camera_preview_pending_ = false;
     change_state(XMAX_CONNECTING);
 
-    const auto warmup_deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(
-        std::chrono::duration<double, std::milli>(media_.camera_warmup_ms()));
-
-    const bool capture_microphone = media_.external().allows_microphone() &&
-                                    (microphone || media_.microphone().enabled());
-    if (capture_microphone) {
-        prepare_microphone(epoch);
-        check_connection();
-    }
-
-    const auto format = media_.external().format();
-    const bool publish_audio = capture_microphone || media_.external().has_audio();
-    const auto encoding = stream_.prepare(
-        api_->config().provider(),
-        format,
-        MediaService::generation(
-            format,
-            model_info()
-        )
-    );
-
     RtcEventListener callbacks;
     callbacks.remote_timing = timing_.bind_remote();
-    callbacks.publishing = [this] { timing_.record(RealtimeTiming::publication); };
     callbacks.local_revision = [this, epoch] {
         return lifecycle_.epoch() == epoch ? render_.media_frames().local_revision() : uint64_t{0};
     };
@@ -659,8 +645,6 @@ void XmaxRealtimeManager::connect_impl(
     // Let an in-flight create return its session ID so rollback can release it after the deadline.
     connection_.create(
         stream_,
-        encoding,
-        publish_audio,
         timing_,
         cancel
     );
@@ -670,7 +654,6 @@ void XmaxRealtimeManager::connect_impl(
     try {
         connection_.join(
             stream_,
-            publish_audio,
             std::move(callbacks),
             [cancel, deadline] { return cancel() || Clock::now() >= deadline; }
         );
@@ -681,9 +664,70 @@ void XmaxRealtimeManager::connect_impl(
         throw;
     }
     check_connection();
+}
 
+/**
+ * Prepares the selected source and publishes it once, reusing an existing room when available.
+ *
+ * @param[in] cancel The cooperative cancellation predicate.
+ * @param[in] token Guards the generation request across blocking media and RTC calls.
+ * @param[in] microphone Whether the caller explicitly requested microphone capture.
+ */
+void XmaxRealtimeManager::publish_impl(
+    const Cancel& cancel,
+    const Lifecycle::Token& token,
+    bool microphone
+) {
+    const auto epoch = lifecycle_.epoch();
+    const auto deadline = token.deadline();
+    const auto check_startup = [&] {
+        require(
+            !cancel(),
+            XMAX_CANCELLED,
+            "Generation cancelled"
+        );
+        token.ensure_current();
+    };
+
+    check_startup();
+    const bool needs_connection = lifecycle_.state() != XMAX_CONNECTED;
+    const auto warmup_start = needs_connection ? Clock::now() : camera_warmup_start_;
+    const auto warmup_deadline = warmup_start + std::chrono::duration_cast<Clock::duration>(
+        std::chrono::duration<double, std::milli>(media_.camera_warmup_ms()));
+
+    const bool capture_microphone = media_.external().allows_microphone() &&
+                                    (microphone || media_.microphone().enabled());
+    if (capture_microphone) {
+        prepare_microphone(epoch);
+        check_startup();
+    }
+
+    const auto format = media_.external().format();
+    const bool publish_audio = capture_microphone || media_.external().has_audio();
+    const auto encoding = stream_.prepare(
+        api_->config().provider(),
+        format,
+        MediaService::generation(
+            format,
+            model_info()
+        )
+    );
+
+    if (needs_connection)
+        connect_impl(
+            cancel,
+            token
+        );
+    check_startup();
+
+    timing_.record(RealtimeTiming::publication);
+    stream_.publish(
+        encoding,
+        publish_audio
+    );
+    check_startup();
     render_.bind(epoch);
-    check_connection();
+    check_startup();
 
     // Let room entry overlap camera warmup. Gate only the delivery of local audio and video.
     while (Clock::now() < warmup_deadline) {
@@ -692,7 +736,7 @@ void XmaxRealtimeManager::connect_impl(
             deadline,
             Clock::now() + std::chrono::milliseconds(5)
         }));
-        check_connection();
+        check_startup();
     }
 
     media_.external().start(
@@ -705,58 +749,50 @@ void XmaxRealtimeManager::connect_impl(
                 stream_.push_audio(frame);
         }
     );
-    check_connection();
+    check_startup();
 
-    if (auto* file = media_.file()) {
-        file->prime();
-        check_connection();
-    }
     if (capture_microphone)
         media_.microphone().activate();
+    if (needs_connection)
+        change_state(XMAX_CONNECTED);
 }
 
 /**
- * Creates a server session and joins RTC without starting generation.
+ * Enters the room without selecting a local stream or creating a result stream.
  *
- * @param[in] microphone Whether to start microphone capture when joining the RTC room.
+ * @param[in] caller_cancelled Optional cancellation for this connection attempt.
  */
-uint64_t XmaxRealtimeManager::connect(
-    bool microphone,
-    uint64_t local_revision,
+void XmaxRealtimeManager::connect(
     Cancel caller_cancelled
 ) {
-    require(!caller_cancelled || !caller_cancelled(), XMAX_CANCELLED, "Connection cancelled");
-    uint64_t remote_revision = 0;
     lifecycle_.run(
         OperationKind::Connection,
-        [this, microphone, local_revision, caller_cancelled = std::move(caller_cancelled),
-         &remote_revision](const Lifecycle::Token& token) {
+        [this, caller_cancelled = std::move(caller_cancelled)](const Lifecycle::Token& token) {
             const auto cancel = [operation_cancelled = token.cancellation(), caller_cancelled] {
                 return operation_cancelled() || (caller_cancelled && caller_cancelled());
             };
-            require(!cancel(), XMAX_CANCELLED, "Connection cancelled");
-            require(!local_revision || local_revision == local_stream_revision(),
-                    XMAX_INVALID_STATE, "The local media stream has been replaced");
             require(
-                can_connect(),
+                !cancel(),
+                XMAX_CANCELLED,
+                "Connection cancelled"
+            );
+            require(
+                lifecycle_.state() == XMAX_IDLE || can_connect(),
                 XMAX_INVALID_STATE,
-                "Media is not ready or a connection already exists"
+                "A realtime connection is already active or local media is being prepared"
             );
             token.failure_scope(Scope::Connection);
+            camera_warmup_start_ = Clock::now();
             connect_impl(
                 cancel,
-                token,
-                microphone
+                token
             );
-            require(!cancel(), XMAX_CANCELLED, "Connection cancelled");
-            remote_revision = lifecycle_.epoch() + 1;
             complete_state(
                 XMAX_CONNECTED,
                 token
             );
         }
     );
-    return remote_revision;
 }
 
 /**
@@ -903,9 +939,6 @@ xmax_quality_status XmaxRealtimeManager::quality() {
 Lifecycle::CleanupResult XmaxRealtimeManager::cleanup(
     Scope scope
 ) {
-    if (auto* file = media_.file())
-        file->pause();
-
     if (scope == Scope::Generation) {
         render_.unbind(lifecycle_.epoch());
         try {
@@ -1003,7 +1036,7 @@ void XmaxRealtimeManager::volume(
 }
 
 /**
- * Updates a ready, disconnected camera's encoding format, attempting to restore the previous format on
+ * Updates an unpublished camera's encoding format, attempting to restore the previous format on
  * failure.
  *
  * @param[in] format The target dimensions and frame rate supported by the model.
@@ -1016,9 +1049,10 @@ void XmaxRealtimeManager::update_camera_format(
         OperationKind::Media,
         [this, format, encoding](const Lifecycle::Token& token) {
             require(
-                lifecycle_.state() == XMAX_READY && media_.camera_active(),
+                media_.camera_active() && !stream_.publishing() &&
+                    (lifecycle_.state() == XMAX_READY || lifecycle_.state() == XMAX_CONNECTED),
                 XMAX_INVALID_STATE,
-                "Camera format can only be updated before connection"
+                "Camera format can only be updated before publication"
             );
 
             const auto resolved = MediaService::camera_input(format, model_info());
@@ -1046,7 +1080,8 @@ void XmaxRealtimeManager::update_camera_format(
                 if (!media_.camera_active()) {
                     errors_.record(error);
                     unbind_local();
-                    change_state(XMAX_IDLE);
+                    if (lifecycle_.state() != XMAX_CONNECTED)
+                        change_state(XMAX_IDLE);
                 }
                 throw;
             }

@@ -350,13 +350,9 @@ class AgoraRtcManager final : public RtcManaging,
      * Initializes the Agora engine and external media sources before room entry.
      *
      * @param[in] app_id The application ID used by the Agora engine.
-     * @param[in] encoding The initial uplink video settings.
-     * @param[in] publish_audio Whether to create a custom PCM track.
      */
     void initialize_engine(
-        const std::string& app_id,
-        VideoEncodingConfiguration encoding,
-        bool publish_audio
+        const std::string& app_id
     ) override {
         engine_ = createAgoraRtcEngine();
         require(
@@ -424,29 +420,23 @@ class AgoraRtcManager final : public RtcManaging,
             "registerAudioFrameObserver"
         );
 
-        configure_video_encoding(encoding);
         // The SDK consumes pre-mix PCM. Mute the final native mix before joining,
         // even while the result UID is unknown or being replaced.
         check_rtc(
             engine_->adjustPlaybackSignalVolume(0),
             "adjustPlaybackSignalVolume"
         );
-
-        if (publish_audio)
-            ensure_audio_track();
     }
 
     /**
      * Binds session credentials and waits for room entry before publishing.
      *
      * @param[in] c The validated room and account credentials.
-     * @param[in] publish_audio Whether to publish the prepared PCM track.
      * @param[in] cb The room callbacks drained before leave returns.
      * @param[in] cancel The cooperative cancellation predicate.
      */
     void join_room(
         const RtcRoomJoinConfiguration& c,
-        bool publish_audio,
         RtcEventListener cb,
         const Cancel& cancel
     ) override {
@@ -459,11 +449,9 @@ class AgoraRtcManager final : public RtcManaging,
         options.channelProfile = CHANNEL_PROFILE_LIVE_BROADCASTING;
         options.clientRoleType = CLIENT_ROLE_BROADCASTER;
         options.publishCameraTrack = false;
-        options.publishCustomVideoTrack = true;
+        options.publishCustomVideoTrack = false;
         options.publishMicrophoneTrack = false;
-        options.publishCustomAudioTrack = publish_audio;
-        if (publish_audio)
-            options.publishCustomAudioTrackId = int(audio_track_);
+        options.publishCustomAudioTrack = false;
         options.autoSubscribeVideo = false;
         options.autoSubscribeAudio = false;
         check_rtc(
@@ -481,10 +469,6 @@ class AgoraRtcManager final : public RtcManaging,
             Clock::now() + std::chrono::seconds(15)
         );
 
-        if (callbacks_.publishing)
-            callbacks_.publishing();
-        audio_published_ = publish_audio;
-
         DataStreamConfig stream;
         stream.ordered = true;
         stream.syncWithAudio = false;
@@ -495,6 +479,37 @@ class AgoraRtcManager final : public RtcManaging,
             ),
             "createDataStream"
         );
+    }
+
+    /**
+     * Enables custom tracks only when generation starts.
+     *
+     * @param[in] audio Whether to publish the external PCM track with video.
+     */
+    void publish(
+        bool audio
+    ) override {
+        std::lock_guard<std::mutex> lock(engine_mutex_);
+        require(
+            engine_ && joined_ && !stopping_,
+            XMAX_INVALID_STATE,
+            "No joined RTC room"
+        );
+        if (audio)
+            ensure_audio_track();
+
+        ChannelMediaOptions options;
+        options.publishCameraTrack = false;
+        options.publishMicrophoneTrack = false;
+        options.publishCustomVideoTrack = true;
+        options.publishCustomAudioTrack = audio;
+        if (audio)
+            options.publishCustomAudioTrackId = int(audio_track_);
+        check_rtc(
+            engine_->updateChannelMediaOptions(options),
+            "Publish custom tracks"
+        );
+        audio_published_ = audio;
     }
 
     void publish_local_audio(bool enabled) override {

@@ -47,11 +47,6 @@ struct RtcEventListener {
     std::function<void(Error)> failure;
 
     /**
-     * Starts local publication timing once the provider has confirmed room entry.
-     */
-    std::function<void()> publishing;
-
-    /**
      * The connection's performance measurements shared with the lifecycle thread.
      */
     std::shared_ptr<RtcRemoteVideoTiming> remote_timing;

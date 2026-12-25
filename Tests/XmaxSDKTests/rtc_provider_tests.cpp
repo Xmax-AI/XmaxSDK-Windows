@@ -286,7 +286,7 @@ struct TestEngine final : NativeRtcManager {
     using NativeRtcManager::publication;
     using NativeRtcManager::video;
 
-    void initialize_engine(const std::string&, VideoEncodingConfiguration, bool) override {
+    void initialize_engine(const std::string&) override {
     }
 
     void enter_room(const RtcRoomJoinConfiguration&) override {
@@ -348,7 +348,7 @@ void decoded_video_confirmation() {
             results.push_back(std::move(frame));
         };
         engine.select_remote_user("bot");
-        engine.join_room(binding, false, std::move(listener), running);
+        engine.join_room(binding, std::move(listener), running);
         engine.set_video_task("task-live?os=windows");
         timing->begin(Clock::now());
         engine.publication("bot", "stream", true, true);
@@ -417,7 +417,7 @@ void trtc_render_clock() {
     listener.frame = [&](Frame frame) { timestamps.push_back(frame.timestamp_us / 1000); };
     listener.audio = [&](AudioFrame frame) { timestamps.push_back(frame.render_time_ms); };
     engine.select_remote_user("bot");
-    engine.join_room({"app", "room", "user", TrtcCredentials{}}, false, std::move(listener), running);
+    engine.join_room({"app", "room", "user", TrtcCredentials{}}, std::move(listener), running);
     engine.publication("bot", "bot", true, true);
     engine.subscribe_remote_video(running, Clock::now() + 1s);
     engine.observe_remote_media(true);
@@ -452,10 +452,14 @@ void lifecycle() {
     engine.select_remote_user("bot");
     engine.set_remote_audio_volume(0.5f);
     int lost = 0;
+    int published = 0;
     RtcEventListener listener;
+    listener.published = [&] { ++published; };
     listener.video_unpublished = [&] { ++lost; };
-    engine.join_room({}, false, std::move(listener), running);
-    CHECK(engine.level == 50);
+    engine.join_room({}, std::move(listener), running);
+    CHECK(engine.level == 50 && published == 0);
+    engine.publish(false);
+    CHECK(published == 1);
     engine.publication("other", "ignored", true, true);
     expect_error(XMAX_TIMEOUT, [&] { engine.subscribe_remote_video(running, Clock::now()); });
     engine.publication("bot", "video", true, true);
@@ -472,7 +476,7 @@ void lifecycle() {
     CHECK(!lease);
     TestEngine failed_engine(lease);
     failed_engine.failed("initialize", -1);
-    expect_error(XMAX_RTC_ERROR, [&] { failed_engine.join_room({}, false, {}, running); });
+    expect_error(XMAX_RTC_ERROR, [&] { failed_engine.join_room({}, {}, running); });
     CHECK(!lease);
     for (auto provider : {RtcProvider::agora, RtcProvider::trtc, RtcProvider::vertc}) {
         auto create = rtc_factory(provider);
@@ -487,7 +491,7 @@ void lifecycle() {
             // Initialize real external inputs, cancelling before any room credentials are used.
             RtcRoomJoinConfiguration binding{};
             binding.app_id = default_rtc_app_id(provider);
-            adapter->initialize_engine(binding.app_id, {{1280, 704, 30}, 500, 2500}, false);
+            adapter->initialize_engine(binding.app_id);
             if (provider == RtcProvider::agora) {
                 adapter->leave_room();
                 std::cout << "Initialized and released agora before room entry\n";
@@ -499,7 +503,7 @@ void lifecycle() {
                 binding.credentials = TrtcCredentials{};
             int checks = 0;
             expect_error(XMAX_CANCELLED, [&] {
-                adapter->join_room(binding, false, {},
+                adapter->join_room(binding, {},
                                    [&] { return ++checks >= 2; });
             });
             CHECK(checks == 2);

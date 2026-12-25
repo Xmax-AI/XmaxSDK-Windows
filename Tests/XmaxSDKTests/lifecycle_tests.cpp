@@ -103,7 +103,7 @@ static void late_startup_errors_preserve_cancellation() {
     }
 }
 
-static void replacement_keeps_connection() {
+static void replacement_keeps_connection(bool published) {
     Fixture f;
     std::atomic<bool> entered{false};
     const auto epoch = f.lifecycle.epoch();
@@ -112,6 +112,8 @@ static void replacement_keeps_connection() {
             f.lifecycle.run(Kind::Generation, [&](const Lifecycle::Token& token) {
                 token.failure_scope(Scope::Connection);
                 f.lifecycle.commit({XMAX_CONNECTED, "session", {}});
+                if (published)
+                    token.publication_ready();
                 entered = true;
                 while (token.is_current())
                     std::this_thread::sleep_for(1ms);
@@ -121,13 +123,16 @@ static void replacement_keeps_connection() {
     });
     wait_for([&] { return entered.load(); });
     f.lifecycle.run(Kind::Generation, [&](const auto& token) {
-        CHECK(f.released == std::vector<Scope>{Scope::Generation});
-        CHECK(f.lifecycle.state() == XMAX_CONNECTED);
+        CHECK(f.released == std::vector<Scope>{published ? Scope::Generation : Scope::Connection});
+        if (published)
+            CHECK(f.lifecycle.state() == XMAX_CONNECTED);
+        else
+            CHECK(f.lifecycle.state() != XMAX_CONNECTED);
         token.ensure_current();
         f.lifecycle.commit({XMAX_GENERATING, "session", "latest"});
     });
     old.get();
-    CHECK(f.lifecycle.epoch() == epoch);
+    CHECK((f.lifecycle.epoch() == epoch) == published);
     CHECK(std::string(f.lifecycle.snapshot().event.task_id) == "latest");
 }
 
@@ -311,7 +316,8 @@ int main() {
         completion_is_staged_and_cancel_safe();
         failed_generation_cleanup_retains_connection();
         scoped_cancellation_and_admission();
-        replacement_keeps_connection();
+        replacement_keeps_connection(false);
+        replacement_keeps_connection(true);
         cancelled_conditions_keep_generation();
         merged_termination_and_foreground_priority();
         runtime_error_identity_and_stale_failures();

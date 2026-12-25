@@ -91,7 +91,7 @@ void unpublished_before_first_frame() {
     config.key = "test";
     XmaxRealtimeManager sdk(std::make_shared<ApiService>(config, http), [rtc] { return rtc; });
     sdk.prepare({1280, 720, 30});
-    sdk.connect(false);
+    sdk.connect();
     const auto began = Clock::now();
     expect_error(XMAX_CANCELLED, [&] { sdk.start("test", "", false, false); });
     CHECK(Clock::now() - began < 3s);
@@ -164,7 +164,7 @@ void generation_waits_for_matching_task() {
         {1920, 1080, 30},
         false
     );
-    const auto remote = sdk.connect(false);
+    sdk.connect();
     sdk.media_listener([&](auto packet) {
         if (packet->video)
             delivered = packet->video->timestamp_us;
@@ -195,10 +195,10 @@ void generation_waits_for_matching_task() {
 
         rtc->result(10000, previous + "?frameId=0");
         CHECK(startup.wait_for(50ms) == std::future_status::timeout);
-        CHECK(delivered == 0 && played == 0 && !sdk.acquire_frame(remote));
+        CHECK(delivered == 0 && played == 0 && !sdk.acquire_frame());
         rtc->result(50000, "");
         CHECK(startup.wait_for(50ms) == std::future_status::timeout);
-        CHECK(delivered == 0 && played == 0 && !sdk.acquire_frame(remote));
+        CHECK(delivered == 0 && played == 0 && !sdk.acquire_frame());
         xmax_event event{};
         while (sdk.poll(event))
             CHECK(event.type != XMAX_EVENT_STATE || event.state != XMAX_GENERATING);
@@ -209,7 +209,7 @@ void generation_waits_for_matching_task() {
         CHECK(sdk.state_snapshot().state == XMAX_GENERATING);
         CHECK(sdk.state_snapshot().task_id == task);
         wait_until([&] { return delivered == 90000 && played == 90000; });
-        const auto first = sdk.acquire_frame(remote);
+        const auto first = sdk.acquire_frame();
         CHECK(first && first->metadata.frame_id == 19 && first->metadata.task_id == base);
 
         // Missing SEI after confirmation must not interrupt playback.
@@ -264,9 +264,11 @@ void camera_stream_generation_lifecycle() {
     expect_error(XMAX_INVALID_STATE, [&] { sdk.generate(&generate, 0, false, false); });
     CHECK(rtc->joins == 0 && sdk.state_snapshot().state == XMAX_PREPARING);
 
-    const auto remote = sdk.connect(false, local);
+    sdk.connect();
     sdk.complete_camera_preview(local);
     CHECK(sdk.state_snapshot().state == XMAX_CONNECTED);
+    CHECK(microphone.devices.empty() && rtc->publications == 0);
+    const auto remote = sdk.generate(&generate, local, true);
     CHECK(rtc->encoding.minimum_bitrate == 600 && rtc->encoding.maximum_bitrate == 2500);
     CHECK(rtc->audio_published && sdk.microphone_enabled());
     auto first = microphone.devices.back();

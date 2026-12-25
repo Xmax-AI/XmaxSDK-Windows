@@ -101,7 +101,7 @@ static void error_details() {
     XmaxRealtimeManager manager(api, [] { return std::make_shared<FakeRtc>(); });
     manager.prepare({1280, 720, 30});
     try {
-        manager.connect(false);
+        manager.connect();
         CHECK(false);
     } catch (const Error& error) {
         CHECK(error.code == XMAX_API_ERROR && error.api_code == 1234 && error.http_status == 403);
@@ -366,9 +366,9 @@ static void interaction_does_not_block_ui() {
 static void room_owns_partial_join_cleanup() {
     struct JoinFailure : FakeRtc {
         bool fail = true;
-        void join_room(const RtcRoomJoinConfiguration& connection, bool microphone,
+        void join_room(const RtcRoomJoinConfiguration& connection,
                   RtcEventListener callbacks, const Cancel& cancel) override {
-            FakeRtc::join_room(connection, microphone, std::move(callbacks), cancel);
+            FakeRtc::join_room(connection, std::move(callbacks), cancel);
             require(!fail, XMAX_RTC_ERROR, "Join failed after backend allocation");
         }
     };
@@ -377,11 +377,11 @@ static void room_owns_partial_join_cleanup() {
     RtcSessionConnection connection;
     connection.room = "room";
     room.bind(rtc);
-    expect_error(XMAX_RTC_ERROR, [&] { room.join(connection, false, {}, [] { return false; }); });
+    expect_error(XMAX_RTC_ERROR, [&] { room.join(connection, {}, [] { return false; }); });
     CHECK(!room.joined() && rtc->leaves == 1);
     rtc->fail = false;
     room.bind(rtc);
-    room.join(connection, false, {}, [] { return false; });
+    room.join(connection, {}, [] { return false; });
     CHECK(room.joined() && rtc->joins == 2);
     room.leave();
     room.leave();

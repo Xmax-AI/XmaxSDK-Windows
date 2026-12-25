@@ -34,32 +34,34 @@ class RtcManaging {
     virtual ~RtcManaging() = default;
 
     /**
-     * Initializes the engine, external inputs and encoder without joining a room.
+     * Initializes the engine without binding local media or joining a room.
      *
      * @param[in] app_id The provider application ID.
-     * @param[in] encoding The initial uplink video settings.
-     * @param[in] publish_audio Whether to prepare a custom PCM track for publication.
      */
     virtual void initialize_engine(
-        const std::string& app_id,
-        VideoEncodingConfiguration encoding,
-        bool publish_audio
+        const std::string& app_id
     ) = 0;
 
     /**
-     * Binds callbacks and credentials, then waits for room entry and starts publication.
+     * Binds callbacks and credentials and waits for room entry without publishing tracks.
      *
      * @param[in] connection The current RTC room connection information.
-     * @param[in] publish_audio Whether to publish a custom PCM track on join.
-     * @param[in] callbacks Callbacks for result frames, RTC events, failures, and first publication; drained
-     * before leave returns.
-     * @param[in] cancel A cooperative cancellation predicate; true requests termination of the operation.
+     * @param[in] callbacks Room callbacks drained before leave returns.
+     * @param[in] cancel The cooperative cancellation predicate.
      */
     virtual void join_room(
         const RtcRoomJoinConfiguration& connection,
-        bool publish_audio,
         RtcEventListener callbacks,
         const Cancel& cancel
+    ) = 0;
+
+    /**
+     * Publishes local video and optional audio in the joined room.
+     *
+     * @param[in] audio Whether the local source supplies PCM.
+     */
+    virtual void publish(
+        bool audio
     ) = 0;
 
     /**

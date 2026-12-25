@@ -22,7 +22,7 @@ public sealed record RealtimeMicrophone
     /// <summary>Gets the explicitly selected Windows recording endpoint ID.</summary>
     public string? DeviceId { get; }
 
-    /// <summary>Gets whether camera connection should capture microphone audio.</summary>
+    /// <summary>Gets whether publishing camera video should also capture microphone audio.</summary>
     public bool IsEnabled { get; }
 
     private RealtimeMicrophone(string? deviceId, bool enabled)

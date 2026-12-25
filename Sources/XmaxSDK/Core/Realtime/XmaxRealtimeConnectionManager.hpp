@@ -38,15 +38,11 @@ class XmaxRealtimeConnectionManager {
      * Both operations finish before room entry or rollback.
      *
      * @param[in,out] stream The allocated transport, initialized on the lifecycle thread.
-     * @param[in] encoding The uplink settings resolved during local preparation.
-     * @param[in] publish_audio Whether to prepare a custom audio track.
      * @param[in,out] timing The startup measurements owned by the lifecycle thread.
      * @param[in] cancel The cooperative cancellation predicate.
      */
     void create(
         StreamController& stream,
-        VideoEncodingConfiguration encoding,
-        bool publish_audio,
         RealtimeTiming& timing,
         const Cancel& cancel
     );
@@ -62,13 +58,11 @@ class XmaxRealtimeConnectionManager {
      * Joins the RTC room assigned by the server session.
      *
      * @param[in,out] stream The current realtime transport controller.
-     * @param[in] publish_audio Whether to publish a custom PCM track on join.
      * @param[in] callbacks The RTC frame and lifecycle callbacks.
      * @param[in] cancel The cooperative cancellation predicate.
      */
     void join(
         StreamController& stream,
-        bool publish_audio,
         RtcEventListener callbacks,
         const Cancel& cancel
     );

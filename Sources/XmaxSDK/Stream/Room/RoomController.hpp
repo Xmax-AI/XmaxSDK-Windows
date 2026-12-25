@@ -38,16 +38,14 @@ class RoomController {
     void bind(std::shared_ptr<RtcManaging> rtc);
 
     /**
-     * Joins the server-assigned room and enables media-thread publication only after success.
+     * Joins the server-assigned room and starts room signaling without publishing media.
      *
      * @param[in] value The server-assigned room identity and credentials.
-     * @param[in] publish_audio Whether to publish a custom PCM track on join.
      * @param[in] callbacks The room's result-frame, statistics, and failure callbacks.
      * @param[in] cancel The cooperative cancellation predicate.
      */
     void join(
         const RtcSessionConnection& value,
-        bool publish_audio,
         RtcEventListener callbacks,
         const Cancel& cancel
     );

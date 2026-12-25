@@ -86,11 +86,11 @@ static void disabled_quality() {
     CHECK(manager.quality().uplink_level == 3 && manager.quality().downlink_level == 2);
     CHECK(history->read(false) == 4 && history->read(true) == 5);
     manager.disconnect(false);
-    manager.connect(false);
+    manager.start("next", "", false, false);
     CHECK(manager.quality().uplink_level == 1 && manager.quality().downlink_level == 1);
     manager.disconnect(false);
     manager.adaptive(true);
-    manager.connect(false);
+    manager.start("next", "", false, false);
     CHECK(manager.quality().uplink_level == 4 && manager.quality().downlink_level == 5);
 }
 
@@ -139,8 +139,8 @@ static void generation_safety_check() {
             if (safety) {
                 controller.start_generation(local, initial, !expected, safety);
             } else {
-                controller.connect(local);
-                controller.start_generation(initial);
+                controller.connect();
+                controller.start_generation(local, initial);
             }
             controller.start_generation(std::nullopt, true, !expected);
             std::lock_guard lock(rtc->mutex);
@@ -165,15 +165,15 @@ static void generation_replacement() {
     XmaxRealtimeManager manager(api(http), [rtc] { return rtc; });
     manager.prepare({640, 480, 30});
     manager.local_media_listener([](auto) {});
-    manager.connect(false);
-    const auto connected = rtc->callbacks.local_revision();
-    CHECK(connected != 0);
+    manager.connect();
+    CHECK(rtc->callbacks.local_revision() == 0);
     auto old = std::async(std::launch::async, [&] {
         const auto value = context("old conditions");
         expect_error(XMAX_CANCELLED, [&] { manager.generate(&value); });
     });
     eventually([&] { return rtc->waits == 1; });
-    CHECK(rtc->callbacks.local_revision() == connected);
+    const auto connected = rtc->callbacks.local_revision();
+    CHECK(connected != 0);
     const auto value = context("latest conditions");
     manager.generate(&value);
     CHECK(old.wait_for(5s) == std::future_status::ready);
@@ -216,6 +216,46 @@ static void replacement_during_connect() {
     CHECK(manager.state_snapshot().state == XMAX_GENERATING);
 }
 
+static void room_entry_without_media() {
+    auto http = std::make_shared<FakeHttp>();
+    auto rtc = std::make_shared<FakeRtc>();
+    auto* native = new xmax_realtime_impl(std::make_unique<XmaxRealtimeManager>(api(http), [rtc] { return rtc; }));
+    xmax::realtime controller(native);
+    controller.connect();
+    CHECK(controller.state().connection_state == xmax::realtime_connection_state::connected);
+    CHECK(rtc->joins == 1 && rtc->publications == 0 && !rtc->observing_media);
+    CHECK(!rtc->audio_published && !native->session->quality().uplink_level);
+    controller.disconnect();
+    CHECK(controller.state().connection_state == xmax::realtime_connection_state::idle);
+    CHECK(http->count("DELETE /session/session-1") == 1);
+
+    controller.connect();
+    const xmax::realtime_context conditions{"first", {}};
+    const auto reject_update = [&] {
+        try {
+            controller.start_generation(conditions);
+            CHECK(false);
+        } catch (const xmax::error& error) {
+            CHECK(error.code() == XMAX_INVALID_STATE);
+        }
+        CHECK(rtc->publications == 0 && rtc->pushes == 0);
+        CHECK(controller.state().connection_state == xmax::realtime_connection_state::connected);
+    };
+    reject_update();
+    auto sink = controller.bind_external({640, 480, 30});
+    sink.push(video(10000, 640, 480).view());
+    CHECK(controller.acquire_local_frame());
+    reject_update();
+
+    const auto remote = controller.start_generation(controller.local_stream(), conditions);
+    CHECK(!remote.is_local() && rtc->joins == 2 && rtc->publications == 1);
+    sink.push(video(50000, 640, 480).view());
+    CHECK(rtc->pushes == 1);
+    controller.start_generation(xmax::realtime_context{"update", {}});
+    CHECK(rtc->publications == 1 && rtc->joins == 2 && http->count("POST /session") == 2);
+    controller.close();
+}
+
 static void scoped_connect_and_cleanup_contract() {
     auto http = std::make_shared<FakeHttp>();
     auto rtc = std::make_shared<FakeRtc>();
@@ -230,7 +270,7 @@ static void scoped_connect_and_cleanup_contract() {
     rtc->block_join = true;
     auto pending = std::async(std::launch::async, [&]() -> xmax_result {
         try {
-            controller.connect(local, cancel, &cancelled);
+            controller.connect(cancel, &cancelled);
             return XMAX_OK;
         } catch (const xmax::error& failure) {
             return failure.code();
@@ -250,13 +290,14 @@ static void scoped_connect_and_cleanup_contract() {
     CHECK(rtc->leaves == 1);
 
     rtc->block_join = false;
-    const auto remote = controller.connect(local);
-    CHECK(!remote.is_local() && rtc->joins == 2);
+    controller.connect();
+    CHECK(rtc->publications == 0 && rtc->joins == 2);
     CHECK(controller.state().session_id == "session-1");
-    controller.start_generation(xmax::realtime_context{u8"\u200b prompt\u3000", u8"\u00a0\r\n"});
+    const auto remote = controller.start_generation(local, xmax::realtime_context{u8"\u200b prompt\u3000", u8"\u00a0\r\n"});
     {
         std::lock_guard<std::mutex> lock(rtc->mutex);
         const auto params = json::parse(rtc->messages.back())["params"];
+        CHECK(!remote.is_local() && rtc->publications == 1);
         CHECK(params["prompt"] == "prompt" && !params.contains("ref_image_path"));
     }
     http->close_failure = true;
@@ -270,7 +311,7 @@ static void scoped_connect_and_cleanup_contract() {
     CHECK(repeated.reason && std::get<xmax::realtime_stop_reason>(*repeated.reason) ==
           xmax::realtime_stop_reason::orientation_changed);
     CHECK(rtc->leaves == 2);
-    controller.connect(local);
+    controller.connect();
     xmax_error_info detail{};
     detail.api_code = 42;
     detail.http_status = 403;
@@ -288,7 +329,7 @@ static void explicit_disconnect_cancels_request() {
     auto rtc = std::make_shared<WaitingRtc>();
     XmaxRealtimeManager manager(api(), [rtc] { return rtc; });
     manager.prepare({640, 480, 30});
-    manager.connect(false);
+    manager.connect();
     auto pending = std::async(std::launch::async, [&] {
         const auto value = context("pending");
         expect_error(XMAX_CANCELLED, [&] { manager.generate(&value); });
@@ -341,7 +382,7 @@ static void external_source_failures() {
     manager.push({}, stale);
     manager.external_failure(stale, Error(XMAX_MEDIA_ERROR, "stale capture"));
     CHECK(manager.state_info().reason == XMAX_REASON_NONE);
-    manager.connect(false);
+    manager.connect();
     CHECK(!manager.requesting(stale) && manager.requesting(active));
     auto pending = std::async(std::launch::async, [&] {
         const auto value = context("waiting for capture");
@@ -792,12 +833,12 @@ static void generation_frame_listeners() {
     auto remote = std::make_shared<MediaProbe>();
     controller.local_media_listener([local](xmax::media_frame frame) { local->add(std::move(frame)); });
     controller.prepare({640, 480, 30});
-    controller.connect(controller.local_stream());
+    controller.connect();
+    CHECK(rtc->callbacks.local_revision() == 0);
+    rtc->submit(video(), true);
+    controller.start_generation(controller.local_stream(), xmax::realtime_context{"test", {}});
     const auto connected = rtc->callbacks.local_revision();
     CHECK(connected != 0);
-    rtc->submit(video(), true);
-    controller.start_generation(xmax::realtime_context{"test", {}});
-    CHECK(rtc->callbacks.local_revision() == connected);
     controller.remote_media_listener([remote](xmax::media_frame frame) { remote->add(std::move(frame)); });
     const auto task = controller.state().task_id;
     auto source = video();
@@ -853,7 +894,7 @@ static void local_playback_bridge() {
     controller.remote_video_beauty(std::nullopt);
     controller.volume(.8f);
     controller.prepare({640, 480, 30});
-    controller.connect(controller.local_stream());
+    controller.start_generation(controller.local_stream(), xmax::realtime_context{"test", {}});
     CHECK(rtc->observing_media && rtc->remote_volume == 0 && controller.volume() == .8f);
     rtc->callbacks.frame(video());
     controller.volume(0);
@@ -874,12 +915,12 @@ static void playback_bridge() {
     controller.remote_video_beauty(std::nullopt);
     auto immediate = std::make_shared<MediaProbe>();
     auto playback = std::make_shared<MediaProbe>();
+    controller.prepare({640, 480, 30});
+    controller.start_generation(controller.local_stream(), xmax::realtime_context{"test", {}});
     controller.remote_media_listener([immediate](xmax::media_frame frame) { immediate->add(std::move(frame)); });
     controller.remote_media_listener(XMAX_MEDIA_DELIVERY_PLAYBACK,
         [playback](xmax::media_frame frame) { playback->add(std::move(frame)); });
     controller.remote_playback_offset(-20);
-    controller.prepare({640, 480, 30});
-    controller.connect(controller.local_stream());
     controller.volume(0);
     const auto start = Clock::now();
     rtc->callbacks.audio(audio());
@@ -931,9 +972,9 @@ static void public_media_bridge() {
     controller.remote_video_beauty(std::nullopt); // This fixture verifies lossless raw transport.
     auto* context = new MediaContext{probe, native};
     const xmax_remote_media_listener listener{sizeof(listener), media_callback, context, release_media_context};
-    CHECK(xmax_realtime_set_remote_media_frame_listener(native, &listener) == XMAX_OK);
     controller.prepare({640, 480, 30});
-    controller.connect(controller.local_stream());
+    controller.start_generation(controller.local_stream(), xmax::realtime_context{"test", {}});
+    CHECK(xmax_realtime_set_remote_media_frame_listener(native, &listener) == XMAX_OK);
     CHECK(rtc->observing_media && rtc->remote_volume == 0);
     auto pcm = audio();
     rtc->callbacks.audio(pcm);
@@ -960,14 +1001,15 @@ static void public_media_bridge() {
 
     const auto previous = rtc->callbacks;
     controller.disconnect();
-    controller.connect(controller.local_stream());
+    controller.start_generation(controller.local_stream(), xmax::realtime_context{"again", {}});
+    probe->wait(4);
     previous.audio(audio(2000));
     previous.frame(video(2000000));
     rtc->callbacks.audio(audio(2000));
-    probe->wait(4);
+    probe->wait(5);
     {
         std::lock_guard<std::mutex> lock(probe->mutex);
-        CHECK(probe->frames.size() == 4);
+        CHECK(probe->frames.size() == 5);
         CHECK(probe->frames[3].view().stream_id != probe->frames[0].view().stream_id);
         CHECK(probe->frames[3].view().is_discontinuous);
     }
@@ -1095,6 +1137,8 @@ static void external_audio_public_bridge() {
     sink.push_audio(pcm_view(samples, 48000, 1, 0));
     CHECK(rtc->audio_packets.empty());
     CHECK(xmax_realtime_connect(controller.get(), 1) == XMAX_OK);
+    CHECK(!rtc->audio_published && rtc->audio_packets.empty());
+    controller.start_generation(controller.local_stream(), xmax::realtime_context{"test", {}});
     CHECK(rtc->audio_published && rtc->audio_packets.empty());
     sink.push_audio(pcm_view(samples, 48000, 1, 10000));
     CHECK(rtc->audio_packets.size() == 1 && rtc->audio_packets[0].timestamp_us == 10000);
@@ -1103,6 +1147,7 @@ static void external_audio_public_bridge() {
     sink.push_audio(pcm_view(samples, 48000, 1, 20000));
     CHECK(rtc->audio_packets.size() == 1);
     CHECK(xmax_realtime_connect(controller.get(), 0) == XMAX_OK);
+    controller.start_generation(controller.local_stream(), xmax::realtime_context{"test", {}});
     CHECK(rtc->audio_packets.size() == 1);
     sink.push_audio(pcm_view(samples, 48000, 1, 30000));
     CHECK(rtc->audio_packets.size() == 2 && rtc->audio_packets.back().timestamp_us == 30000);
@@ -1133,7 +1178,7 @@ static void full_video_statistics() {
     CHECK(!controller.video_statistics(0).available && controller.video_statistics(0).capture_fps == -1);
     CHECK(!controller.video_statistics(1).available && controller.video_statistics(1).render_fps == -1);
     auto sink = controller.bind_external({640, 480, 30});
-    controller.connect(controller.local_stream());
+    controller.connect();
     xmax_video_statistics value{};
     value.struct_size = sizeof(value);
     value.available = 1;
@@ -1155,7 +1200,7 @@ static void full_video_statistics() {
     controller.disconnect();
     old(value);
     CHECK(!controller.video_statistics(0).available && !controller.video_statistics(1).available);
-    controller.connect(controller.local_stream());
+    controller.connect();
     old(value);
     CHECK(!controller.video_statistics(1).available);
     CHECK(xmax_realtime_get_video_statistics(controller.get(), 2, &value) == XMAX_INVALID_ARGUMENT);
@@ -1269,7 +1314,7 @@ static void generation_startup_measurement() {
     auto rtc = std::make_shared<FakeRtc>();
     XmaxRealtimeManager sdk(api(), [rtc] { return rtc; });
     sdk.prepare({640, 480, 30});
-    sdk.connect(false);
+    sdk.connect();
     xmax_event_info info{};
     while (sdk.poll(info))
         CHECK(info.event.type != XMAX_EVENT_TIMING);
@@ -1279,10 +1324,11 @@ static void generation_startup_measurement() {
         if (info.event.type != XMAX_EVENT_TIMING)
             continue;
         const auto& event = info.event;
-        CHECK(event.session_ms == -1 && event.rtc_join_ms == -1 && event.publish_ms == -1);
+        CHECK(event.session_ms == -1 && event.rtc_join_ms == -1);
         CHECK(info.timing.rtc_initialization_ms == -1 && info.timing.total_ms == event.total_ms);
         if (event.total_ms < 0)
             continue;
+        CHECK(event.publish_ms >= 0 && info.timing.publish_ms == event.publish_ms);
         CHECK(info.timing.local_stream_preparation_ms >= 0 && info.timing.start_signal_submission_ms >= 0);
         CHECK(info.timing.remote_stream_wait_ms >= 0 && info.timing.first_frame_ms >= 0);
         CHECK(event.total_ms >= event.first_frame_ms && event.state == XMAX_GENERATING);
@@ -1310,16 +1356,18 @@ static void quality_format_and_effect_contracts() {
     StreamController stream([rtc] { return rtc; });
     const auto video_settings = stream.prepare(xmax::RtcProvider::agora, {1920, 1080, 30});
     stream.allocate();
-    stream.initialize_engine(video_settings, false);
-    stream.join({"a", "r", "u", "t", "b"}, false, {}, [] { return false; });
+    stream.initialize_engine();
+    stream.join({"a", "r", "u", "t", "b"}, {}, [] { return false; });
+    stream.publish(video_settings, false);
     CHECK(rtc->encoding.minimum_bitrate == 500); // The existing Windows default remains intentional.
     stream.start("camera", "", false, true, [] { return false; });
     CHECK(!json::parse(rtc->messages.back())["params"].contains("padding"));
     stream.stop();
     const auto external_settings = stream.prepare(xmax::RtcProvider::agora, {640, 480, 30}, {1920, 1024, 30});
     stream.allocate();
-    stream.initialize_engine(external_settings, false);
-    stream.join({"a", "r", "u", "t", "b"}, false, {}, [] { return false; });
+    stream.initialize_engine();
+    stream.join({"a", "r", "u", "t", "b"}, {}, [] { return false; });
+    stream.publish(external_settings, false);
     stream.start("external", "", false, true, [] { return false; });
     CHECK(json::parse(rtc->messages.back())["params"]["padding"] == "contain");
 
@@ -1395,6 +1443,7 @@ int main() {
         generation_replacement();
         replacement_during_connect();
         explicit_disconnect_cancels_request();
+        room_entry_without_media();
         scoped_connect_and_cleanup_contract();
         source_preview_revision();
         camera_startup_failure_contract();

@@ -22,8 +22,6 @@ XmaxRealtimeConnectionManager::XmaxRealtimeConnectionManager(
 
 void XmaxRealtimeConnectionManager::create(
     StreamController& stream,
-    VideoEncodingConfiguration encoding,
-    bool publish_audio,
     RealtimeTiming& timing,
     const Cancel& cancel
 ) {
@@ -45,10 +43,7 @@ void XmaxRealtimeConnectionManager::create(
     // Drain the request before rollback, keeping each branch's own completion time.
     std::exception_ptr engine_error;
     try {
-        stream.initialize_engine(
-            encoding,
-            publish_audio
-        );
+        stream.initialize_engine();
     } catch (...) {
         engine_error = std::current_exception();
     }
@@ -66,7 +61,6 @@ void XmaxRealtimeConnectionManager::create(
 
 void XmaxRealtimeConnectionManager::join(
     StreamController& stream,
-    bool publish_audio,
     RtcEventListener callbacks,
     const Cancel& cancel
 ) {
@@ -83,7 +77,6 @@ void XmaxRealtimeConnectionManager::join(
     callbacks.credentials_required = service_.bind_credentials(stream.credential_updater());
     stream.join(
         service_.active().room,
-        publish_audio,
         std::move(callbacks),
         cancel
     );

@@ -102,7 +102,7 @@ static void starts_after_generating_once_per_session() {
     auto rtc = std::make_shared<ReadyRtc>();
     XmaxRealtimeManager sdk(api(http), [rtc] { return rtc; }, 5ms);
     sdk.prepare({1280, 720, 30});
-    sdk.connect(false);
+    sdk.connect();
     std::this_thread::sleep_for(20ms);
     CHECK(http->count("PUT /session/session-1/heartbeat") == 0);
     auto start = std::async(std::launch::async, [&] { sdk.start("prompt", "", false, false); });
@@ -128,7 +128,7 @@ static void starts_after_generating_once_per_session() {
     const auto count = heartbeat_requests(*http).size();
     std::this_thread::sleep_for(20ms);
     CHECK(heartbeat_requests(*http).size() == count);
-    sdk.connect(false);
+    sdk.connect();
     CHECK(heartbeat_requests(*http).size() == count);
     sdk.start("new connection", "", false, false);
     eventually([&] { return heartbeat_requests(*http).size() > count; });

@@ -59,7 +59,7 @@ internal sealed partial class XmaxRealtime
     /// <remarks>
     /// Stop existing local media before creating a stream. Submit frames at the declared source
     /// dimensions. The SDK resizes to the model-aligned processing format. Disconnecting retains
-    /// source delivery for local preview. Await this method before starting RTC or generation.
+    /// source delivery for local preview. Await this method before starting generation.
     /// </remarks>
     public async Task<RealtimeMediaStream> CreateExternalVideoStreamAsync(
         IRealtimeExternalVideoSource source,
@@ -136,7 +136,7 @@ internal sealed partial class XmaxRealtime
         }
     }
 
-    /// <summary>Stops external frame delivery and clears the local preview after disconnection.</summary>
+    /// <summary>Stops external frame delivery and clears preview while no media is published.</summary>
     /// <returns>A task completing after the source releases its SDK receiver.</returns>
     public Task StopExternalVideoStreamAsync()
     {

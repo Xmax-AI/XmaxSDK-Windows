@@ -37,11 +37,10 @@ class NativeRtcManager : public RtcManaging {
     ) final;
 
     /**
-     * Binds room callbacks, waits for room entry and starts publication.
+     * Binds room callbacks and waits for room entry.
      */
     void join_room(
         const RtcRoomJoinConfiguration&,
-        bool,
         RtcEventListener,
         const Cancel&
     ) final;
@@ -208,13 +207,6 @@ class NativeRtcManager : public RtcManaging {
      */
     virtual void enter_room(
         const RtcRoomJoinConfiguration&
-    ) = 0;
-
-    /**
-     * Starts publication after the room entry callback.
-     */
-    virtual void publish(
-        bool audio
     ) = 0;
 
     /**

@@ -150,7 +150,7 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
     }
 
     /**
-     * Stops external video delivery and clears its preview after disconnection.
+     * Stops external video delivery and clears preview while no media is published.
      */
     void stop_external_video_stream() {
         check(xmax_realtime_stop_external_video_stream(get()));
@@ -312,13 +312,13 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
     }
 
     /**
-     * Creates a local stream and waits for its first preview frame.
+     * Starts playback and returns the local stream when its first preview frame is ready.
      *
      * @param[in] file The UTF-8 path to a local video file.
      * @param[in] loop Whether to repeat playback instead of holding the last frame.
      * @param[in] include_audio Whether to publish file audio or silence if the file has no audio track.
      * @return The local stream to pass to generation.
-     * @throws error If the controller is not idle or the file cannot be prepared.
+     * @throws error If a source is already bound or the file cannot be prepared.
      * @see xmax_realtime_create_local_video_stream for playback timing and file lifetime.
      */
     realtime_media_stream create_local_video_stream(
@@ -397,7 +397,7 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
     }
 
     /**
-     * Releases local capture and input bindings after disconnection.
+     * Releases local capture and input bindings while no media is published.
      *
      * @note This call blocks. Call it on a worker thread; failures throw xmax::error.
      *
@@ -407,22 +407,28 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
         check(xmax_realtime_stop_media(get()));
     }
 
-    /** Connects a local stream and returns the result stream without starting generation. */
-    realtime_media_stream connect(
-        const realtime_media_stream& local_stream,
+    /**
+     * Creates a session and joins RTC without publishing local media.
+     *
+     * @param[in] cancel Optional cooperative cancellation callback.
+     * @param[in] user_data Caller context borrowed until the operation completes.
+     */
+    void connect(
         xmax_cancellation_fn cancel = nullptr,
         void* user_data = nullptr
     ) {
-        uint64_t revision = 0;
         check(xmax_realtime_connect_stream_cancellable(
-            get(), stream_revision(local_stream, true), &revision, cancel, user_data
+            get(),
+            0,
+            nullptr,
+            cancel,
+            user_data
         ));
-        return {stream_owner_, revision, false};
     }
 
     /**
-     * Starts or updates generation on an open connection. An empty context reuses successful conditions.
-     * New tasks default to safety checks in China and no checks globally. Updates ignore safety_check.
+     * Updates an active generation task. An empty context reuses successful conditions.
+     * Condition updates ignore safety_check.
      */
     void start_generation(
         const std::optional<realtime_context>& context = std::nullopt,
@@ -431,7 +437,14 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
         xmax_cancellation_fn cancel = nullptr,
         void* user_data = nullptr
     ) {
-        request_generation(0, context, face_restoration, safety_check, cancel, user_data);
+        request_generation(
+            0,
+            context,
+            face_restoration,
+            safety_check,
+            cancel,
+            user_data
+        );
     }
 
     /**
@@ -750,7 +763,7 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
     }
 
     /**
-     * Updates a ready, disconnected camera's encoding format, retaining device and preview bindings.
+     * Updates an unpublished camera's encoding format, retaining device and preview bindings.
      *
      * @param[in] format The model-supported new format.
      */
@@ -764,7 +777,7 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
     }
 
     /**
-     * Updates the camera format and encoder overrides together while disconnected.
+     * Updates the camera format and encoder overrides together before publication.
      *
      * @param[in] format The target dimensions and frame rate supported by the model.
      * @param[in] encoding The sized uplink encoder overrides.
@@ -933,7 +946,7 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
     }
 
     /**
-     * Stops the camera stream after disconnecting.
+     * Stops the camera stream while no media is published.
      */
     void stop_local_camera_stream() {
         check(xmax_realtime_stop_local_camera_stream(get()));
@@ -1019,8 +1032,15 @@ class realtime : public detail::owner<xmax_realtime, xmax_realtime_destroy> {
         }
         uint64_t revision = 0;
         check(xmax_realtime_start_generation(
-            get(), local_revision, context ? &native : nullptr, face_restoration,
-            safety_check ? int32_t(*safety_check) : -1, &revision, 0, cancel, user_data
+            get(),
+            local_revision,
+            context ? &native : nullptr,
+            face_restoration,
+            safety_check ? int32_t(*safety_check) : -1,
+            &revision,
+            local_revision == 0 ? 1 : 0,
+            cancel,
+            user_data
         ));
         return revision;
     }

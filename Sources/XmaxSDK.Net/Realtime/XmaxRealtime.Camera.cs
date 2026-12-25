@@ -22,7 +22,7 @@ internal sealed partial class XmaxRealtime
     /// <param name="mirror">An explicit mirror override; null selects automatic front/default-device mirroring.</param>
     /// <param name="rotation">Clockwise rotation applied before mirroring, defaulting to zero.</param>
     /// <param name="warmupMs">
-    /// Finite, non-negative camera warmup in milliseconds from the start of each connection.
+    /// Finite, non-negative warmup in milliseconds from the later of camera setup and connection startup.
     /// Room entry can proceed during warmup. Local audio and video frames wait until it ends.
     /// </param>
     /// <returns>The local stream. Bind its video track to a preview for first-frame readiness.</returns>
@@ -128,7 +128,7 @@ internal sealed partial class XmaxRealtime
     { using var text = new Utf8(deviceId); NativeError.Check(NativeMethods.xmax_realtime_switch_camera(value, text.Pointer)); }
 
     /// <summary>
-    /// Changes a ready, disconnected camera encoding target while retaining the device and preview binding.
+    /// Changes the encoding target of an unpublished camera while retaining the device and preview binding.
     /// </summary>
     /// <param name="format">The model-supported target dimensions and nominal frame rate.</param>
     /// <returns>A task completing after reconfiguration or recovery.</returns>
@@ -156,7 +156,7 @@ internal sealed partial class XmaxRealtime
         RefreshLocalTrackFormat(value);
     }));
 
-    /// <summary>Stops local camera capture after disconnection.</summary>
+    /// <summary>Stops local camera capture while no media is published.</summary>
     public Task StopLocalCameraStreamAsync()
     {
         lock (externalStartupGate) _ = CancelCameraStartup();

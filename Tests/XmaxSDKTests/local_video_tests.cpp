@@ -277,22 +277,26 @@ static void preview_and_playback() {
     CHECK(first && first->planes[0][0] == 10 && !manager.requesting());
     expect_error(XMAX_INVALID_STATE, [&] { manager.push(first->view()); });
     expect_error(XMAX_INVALID_STATE, [&] { f.open(false, false); });
-    manager.connect(false);
-    wait_for([&] { return f.rtc->pushes > 0; });
-    CHECK(f.playback->seeks == 0 && f.playback->audio_seeks == 0 && !f.received_audio());
+    wait_for([&] { return f.playback->seeks >= 2 && f.playback->audio_seeks >= 2; });
+    CHECK(f.rtc->pushes == 0 && !f.received_audio());
+    manager.connect();
+    const auto connected = f.playback->seeks.load();
+    wait_for([&] { return f.playback->seeks > connected; });
+    CHECK(f.rtc->publications == 0 && f.rtc->pushes == 0 && !f.received_audio());
     manager.start("prompt", "", false, false);
-    wait_for([&] { return f.playback->seeks >= 2 && f.playback->audio_seeks >= 2 && f.received_audio(); });
-    CHECK(f.rtc->audio_published && f.rtc->pushes >= 3);
+    wait_for([&] { return f.rtc->pushes >= 3 && f.received_audio(); });
+    CHECK(f.rtc->audio_published && f.rtc->joins == 1 && f.rtc->publications == 1);
     manager.disconnect(false);
     CHECK(manager.state_snapshot().state == XMAX_READY && !f.playback->released);
     const auto seeks = f.playback->seeks.load();
     const auto audio_seeks = f.playback->audio_seeks.load();
-    CHECK(manager.acquire_local_frame());
-    std::this_thread::sleep_for(200ms);
-    CHECK(f.playback->seeks == seeks && f.playback->audio_seeks == audio_seeks);
-    CHECK(!manager.acquire_local_frame());
-    manager.start("again", "", false, false);
+    const auto uploaded = f.rtc->pushes.load();
+    const auto packets = f.rtc->audio_packets.size();
     wait_for([&] { return f.playback->seeks > seeks && f.playback->audio_seeks > audio_seeks; });
+    CHECK(manager.acquire_local_frame());
+    CHECK(f.rtc->pushes == uploaded && f.rtc->audio_packets.size() == packets);
+    manager.start("again", "", false, false);
+    wait_for([&] { return f.rtc->pushes > uploaded; });
     manager.disconnect(true);
     CHECK(f.playback->released && f.playback->audio_released && manager.state_snapshot().state == XMAX_IDLE);
 }
@@ -307,10 +311,31 @@ static void end_of_file_and_silent_track() {
             last = f.manager->acquire_local_frame();
             return last && last->timestamp_us > 240000;
         });
-        CHECK(f.playback->seeks == 1 && last->planes[0][0] == 16);
+        CHECK(f.playback->seeks == 0 && last->planes[0][0] == 16);
         CHECK(f.rtc->audio_published == include && f.received_audio() == include);
         f.manager->disconnect(true);
     }
+}
+
+static void generation_after_preview_ends() {
+    Fixture f;
+    f.manager->connect();
+    f.open(false, true);
+    CHECK(f.manager->state_snapshot().state == XMAX_CONNECTED);
+    wait_for([&] {
+        const auto frame = f.manager->acquire_local_frame();
+        return frame && frame->timestamp_us > 240000 && frame->planes[0][0] == 16;
+    });
+    CHECK(f.rtc->pushes == 0 && !f.received_audio());
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+        const auto before = f.rtc->pushes.load();
+        f.manager->start("test", "", false, false);
+        wait_for([&] { return f.rtc->pushes > before; });
+        CHECK(f.rtc->joins == attempt && f.rtc->publications == attempt);
+        CHECK(f.playback->seeks == 0 && f.playback->audio_seeks == 1 && !f.received_audio());
+        f.manager->disconnect(false);
+    }
+    f.manager->disconnect(true);
 }
 
 static void startup_failure() {
@@ -363,6 +388,7 @@ int main() {
         audio_loop_timing();
         preview_and_playback();
         end_of_file_and_silent_track();
+        generation_after_preview_ends();
         startup_failure();
 #ifdef _WIN32
         real_file();

@@ -69,7 +69,7 @@ void XmaxRealtimeManager::create_local_camera_stream(
             settings
         ](const Lifecycle::Token& token) {
             require(
-                lifecycle_.state() == XMAX_IDLE || (!wait_for_preview && lifecycle_.state() == XMAX_READY),
+                can_prepare_media() || (!wait_for_preview && lifecycle_.state() == XMAX_READY),
                 XMAX_INVALID_STATE,
                 "Disconnect before replacing local media"
             );
@@ -101,7 +101,9 @@ void XmaxRealtimeManager::create_local_camera_stream(
             }
             token.failure_scope(Scope::All);
             errors_.reset();
-            change_state(XMAX_PREPARING);
+            const bool connected = lifecycle_.state() == XMAX_CONNECTED;
+            if (!connected)
+                change_state(XMAX_PREPARING);
             stream_.mirror(selected_mirror);
             render_.mirror(
                 selected_mirror,
@@ -109,7 +111,8 @@ void XmaxRealtimeManager::create_local_camera_stream(
             );
             mirror_.local_preview = mirror_.published_video = selected_mirror ? 1 : 0;
             bind_local();
-            camera_preview_pending_ = wait_for_preview;
+            camera_preview_pending_ = wait_for_preview && !connected;
+            camera_warmup_start_ = Clock::now();
             media_.prepare_camera(
                 selected_device,
                 resolved,
@@ -123,8 +126,11 @@ void XmaxRealtimeManager::create_local_camera_stream(
                 stream_.encoding(*encoding);
             media_.microphone().configure(microphone, std::move(microphone_device));
             camera_stream_settings_ = settings;
-            if (!wait_for_preview)
-                complete_state(XMAX_READY, token);
+            if (!wait_for_preview && !connected)
+                complete_state(
+                    XMAX_READY,
+                    token
+                );
         }
     );
 }
@@ -248,13 +254,15 @@ void XmaxRealtimeManager::switch_camera(
                 mirror_ = old_mirror;
                 if (!media_.camera_active())
                     token.failure_scope(Scope::All);
-                else if (state == XMAX_CONNECTED && !cancel())
+                else if (state == XMAX_CONNECTED && stream_.publishing() && !cancel())
                     resume_publication();
                 throw;
             }
 
-            if (connected)
+            if (stream_.publishing())
                 resume_publication();
+            else if (connected)
+                camera_warmup_start_ = Clock::now();
             if (generating) {
                 const auto settled = Clock::now() + std::chrono::milliseconds(500);
                 while (Clock::now() < settled) {

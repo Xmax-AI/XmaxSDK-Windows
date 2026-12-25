@@ -304,6 +304,14 @@ try
             using var frame = stream.VideoTrack.TryAcquireFrame() ?? throw new Exception("Missing file preview");
             Check(frame.Width > 0 && frame.Height > 0 && !frame.Mirrored, "file dimensions and orientation");
             Check(frame.CopyBgra().Length == frame.Width * frame.Height * 4, "decoded preview pixels");
+            var elapsed = Stopwatch.StartNew();
+            while (true)
+            {
+                await Task.Delay(20);
+                using var next = stream.VideoTrack.TryAcquireFrame();
+                if (next is not null && next.TimestampMicroseconds > frame.TimestampMicroseconds) break;
+                Check(elapsed.Elapsed < TimeSpan.FromSeconds(5), "preview advances before connecting");
+            }
             await ThrowsAsync<XmaxException>(() => realtime.CreateLocalVideoStreamAsync(file));
             await realtime.CloseAsync();
         }
@@ -337,6 +345,11 @@ try
         Check(await realtime.GetRemoteVolumeAsync() == .65f, "rejected creation retains playback volume");
         foreach (var type in new[] { typeof(IXmaxRealtimeManaging), realtime.GetType() })
         {
+            var connect = type.GetMethods().Single(method => method.Name == "ConnectAsync");
+            var parameters = connect.GetParameters();
+            Check(connect.ReturnType == typeof(Task) && parameters.Length == 1 &&
+                parameters[0].ParameterType == typeof(CancellationToken) && parameters[0].IsOptional,
+                "room entry requires no stream and returns no remote track");
             var starts = type.GetMethods().Where(method => method.Name == "StartGenerationAsync")
                 .Select(method => method.GetParameters()).ToArray();
             Check(starts.Length == 2 && starts.Any(p => p.Length == 4) &&
@@ -548,7 +561,7 @@ try
                 final.TrySetResult(snapshot);
         });
         Check(reports == 1 && !final.Task.IsCompleted, "registration replays the empty snapshot");
-        await ThrowsAsync<XmaxException>(() => realtime.ConnectAsync(stream));
+        await ThrowsAsync<XmaxException>(() => realtime.ConnectAsync());
         await ThrowsAsync<XmaxException>(() => realtime.StartGenerationAsync(stream, new("offline test")));
         var failed = await final.Task.WaitAsync(TimeSpan.FromSeconds(3));
         Check(reports == 3 && failed.LocalStreamPreparationMilliseconds >= 0 && failed.SessionMilliseconds is null,
@@ -600,8 +613,8 @@ try
             trackFormat?.MinimumBitrate == 0 && trackFormat?.MaximumBitrate == 2500 &&
             trackFormat?.EncoderPreference == RealtimeVideoEncoderPreference.MaintainQuality, "track carries applied external encoding");
         await state.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        await ThrowsAsync<ArgumentException>(() => other.ConnectAsync(original));
-        await ThrowsAsync<XmaxException>(() => realtime.ConnectAsync(original));
+        await ThrowsAsync<ArgumentException>(() => other.StartGenerationAsync(original));
+        await ThrowsAsync<XmaxException>(() => realtime.ConnectAsync());
         try
         {
             await realtime.StartGenerationAsync(new GenerationContext("prompt"));
@@ -761,8 +774,9 @@ try
         using var client = new XmaxClient();
         var realtime = client.CreateRealtimeManager();
         using var stop = new CancellationTokenSource(); stop.Cancel();
-        var stream = await realtime.CreateExternalVideoStreamAsync(new ExternalTestSource());
-        await ThrowsAsync<OperationCanceledException>(() => realtime.ConnectAsync(stream, stop.Token));
+        await ThrowsAsync<OperationCanceledException>(() => realtime.ConnectAsync(stop.Token));
+        Check((await realtime.GetStateAsync()).ConnectionState == RealtimeConnectionState.Idle, "cancelled room entry stays idle");
+        await realtime.CreateExternalVideoStreamAsync(new ExternalTestSource());
         await Task.WhenAll(realtime.DisposeAsync().AsTask(), realtime.DisposeAsync().AsTask());
         await ThrowsAsync<ObjectDisposedException>(() => realtime.CreateExternalVideoStreamAsync(new ExternalTestSource()));
     });

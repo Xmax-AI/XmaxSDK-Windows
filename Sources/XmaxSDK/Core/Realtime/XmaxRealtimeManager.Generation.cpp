@@ -59,11 +59,7 @@ bool XmaxRealtimeManager::generate_impl(
         safety_check.value_or(api_->config().environment == XMAX_ENVIRONMENT_CHINA),
         cancel,
         token.deadline(),
-        [this] {
-            timing_.record(RealtimeTiming::subscription);
-            if (auto* file = media_.file())
-                file->play();
-        }
+        [this] { timing_.record(RealtimeTiming::subscription); }
     );
 
     timing_.record(RealtimeTiming::first_frame);
@@ -89,7 +85,7 @@ bool XmaxRealtimeManager::generate_impl(
  * @param[in] prompt The generation prompt, encoded as UTF-8.
  * @param[in] reference A reference image path or service-supported URL; empty omits the reference.
  * @param[in] face Whether to enable face restoration for generation.
- * @param[in] microphone Whether to start microphone capture when joining the RTC room.
+ * @param[in] microphone Whether to capture microphone audio during publication.
  */
 void XmaxRealtimeManager::start(
     std::string prompt,
@@ -162,7 +158,7 @@ void XmaxRealtimeManager::update(
  * Replaces an unfinished generation request, then executes after its cleanup on the lifecycle queue.
  *
  * @param[in] context Conditions to commit on success; an empty value reuses the last committed conditions.
- * @param[in] microphone Whether to enable microphone capture if a connection must be created.
+ * @param[in] microphone Whether to capture microphone audio when publishing local media.
  * @param[in] safety_check The task-specific override, independent of cached conditions.
  */
 uint64_t XmaxRealtimeManager::request_generation(
@@ -196,6 +192,11 @@ uint64_t XmaxRealtimeManager::request_generation(
             require(!cancel(), XMAX_CANCELLED, "Generation cancelled");
             const auto state = lifecycle_.state();
             require(!update_only || state == XMAX_GENERATING, XMAX_INVALID_STATE, "No generation is active");
+            require(
+                media_.external().bound() && !external_start_pending_,
+                XMAX_INVALID_STATE,
+                "Prepare a local stream before starting generation"
+            );
             const auto needs_connection = connect_if_needed && can_connect();
             require(
                 needs_connection || state == XMAX_CONNECTED || state == XMAX_GENERATING,
@@ -220,13 +221,14 @@ uint64_t XmaxRealtimeManager::request_generation(
             }
 
             try {
-                if (needs_connection) {
-                    connect_impl(
-                        cancel,
-                        token,
-                        microphone
-                    );
-                    change_state(XMAX_CONNECTED);
+                if (state != XMAX_GENERATING) {
+                    if (!stream_.publishing())
+                        publish_impl(
+                            cancel,
+                            token,
+                            microphone
+                        );
+                    token.publication_ready();
                 }
                 const auto started = generate_impl(
                     value,

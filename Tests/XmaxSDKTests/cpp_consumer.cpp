@@ -86,7 +86,7 @@ int main() {
     }
     auto other = client.create_realtime();
     try {
-        other.connect(binding);
+        other.start_generation(binding);
         return 26;
     } catch (const xmax::error& e) {
         if (e.code() != XMAX_INVALID_ARGUMENT)

@@ -43,15 +43,15 @@ void XmaxRealtimeManager::set_microphone_enabled(
                 "Microphone changes require a ready camera stream"
             );
             auto& microphone = media_.microphone();
-            const bool connected = state == XMAX_CONNECTED || state == XMAX_GENERATING;
+            const bool publishing = stream_.publishing();
             if (!enabled) {
                 microphone.stop();
                 microphone.enabled(false);
-                if (connected)
+                if (publishing)
                     stream_.audio_publication(false);
             } else {
                 microphone.validate();
-                if (connected && !microphone.running()) {
+                if (publishing && !microphone.running()) {
                     prepare_microphone(lifecycle_.epoch());
                     try {
                         token.ensure_current();

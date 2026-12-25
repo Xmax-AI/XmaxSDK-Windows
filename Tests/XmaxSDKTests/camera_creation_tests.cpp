@@ -282,7 +282,7 @@ static void camera_warmup_before_frame_delivery() {
     options.warmup_ms = 180;
     CHECK(xmax_realtime_create_local_camera_stream_with_options(f.handle.get(), &options) == XMAX_OK);
     const auto start = Clock::now();
-    f.handle->session->connect(false);
+    f.handle->session->start("test", "", false, false);
     CHECK(Clock::now() - start >= 170ms && f.rtc->joins == 1 && f.rtc->remote_volume == 0);
     auto frame = f.camera->source;
     frame.timestamp_us = 50000;
@@ -292,8 +292,21 @@ static void camera_warmup_before_frame_delivery() {
     f.handle->session->disconnect(false);
     f.handle->session->volume(.8f);
     const auto reconnect = Clock::now();
-    f.handle->session->connect(false);
+    f.handle->session->start("test", "", false, false);
     CHECK(Clock::now() - reconnect >= 170ms && f.handle->session->volume() == .8f && f.rtc->remote_volume == 0);
+}
+
+static void preconnection_overlaps_camera_warmup() {
+    Fixture f;
+    auto options = f.options();
+    options.warmup_ms = 500;
+    CHECK(xmax_realtime_create_local_camera_stream_with_options(f.handle.get(), &options) == XMAX_OK);
+    f.handle->session->connect();
+    CHECK(f.rtc->publications == 0);
+    std::this_thread::sleep_for(510ms);
+    const auto start = Clock::now();
+    f.handle->session->start("test", "", false, false);
+    CHECK(Clock::now() - start < 450ms && f.rtc->joins == 1 && f.rtc->publications == 1);
 }
 
 static void cancel_camera_warmup_after_room_entry() {
@@ -302,7 +315,7 @@ static void cancel_camera_warmup_after_room_entry() {
     options.warmup_ms = 10000;
     CHECK(xmax_realtime_create_local_camera_stream_with_options(f.handle.get(), &options) == XMAX_OK);
     auto pending = std::async(std::launch::async, [&] {
-        expect_error(XMAX_CANCELLED, [&] { f.handle->session->connect(false); });
+        expect_error(XMAX_CANCELLED, [&] { f.handle->session->start("test", "", false, false); });
     });
 
     const auto limit = Clock::now() + 2s;
@@ -330,6 +343,7 @@ int main() {
         orientation_retry_matches_web(); rotated_capture_geometry(); camera_rate_limit_preserves_nominal_rate_with_jitter();
         model_camera_ratios(); flash_camera_defaults_to_landscape(); creation_defaults_and_retained_settings(); selection_and_validation();
         camera_warmup_before_frame_delivery();
+        preconnection_overlaps_camera_warmup();
         cancel_camera_warmup_after_room_entry();
         std::cout << "Camera creation alignment tests passed\n";
         return 0;

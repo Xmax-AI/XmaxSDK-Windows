@@ -64,15 +64,9 @@ class StreamController {
     void allocate();
 
     /**
-     * Initializes the allocated provider's engine while room credentials are pending.
-     *
-     * @param[in] encoding The resolved uplink video settings.
-     * @param[in] publish_audio Whether to prepare a custom audio track.
+     * Initializes the allocated engine independently of local media.
      */
-    void initialize_engine(
-        VideoEncodingConfiguration encoding,
-        bool publish_audio
-    );
+    void initialize_engine();
 
     /** Binds token renewal to one transport without extending its lifetime across reconnects. */
     std::function<void(const RtcRoomJoinConfiguration&)> credential_updater() const {
@@ -83,19 +77,35 @@ class StreamController {
     }
 
     /**
-     * Joins the assigned room using the prepared engine and tracks.
+     * Joins the room without publishing local tracks.
      *
      * @param[in] connection The server-issued RTC credentials and remote identity.
-     * @param[in] publish_audio Whether to publish the custom audio track.
      * @param[in] callbacks The room callbacks drained before stop returns.
      * @param[in] cancel The cooperative cancellation predicate.
      */
     void join(
         const RtcSessionConnection& connection,
-        bool publish_audio,
         RtcEventListener callbacks,
         const Cancel& cancel
     );
+
+    /**
+     * Configures the encoder and enables delivery from the selected local stream.
+     *
+     * @param[in] encoding The resolved uplink video settings.
+     * @param[in] audio Whether this stream supplies PCM.
+     */
+    void publish(
+        VideoEncodingConfiguration encoding,
+        bool audio
+    );
+
+    /**
+     * Returns whether the connection has enabled local media delivery.
+     */
+    bool publishing() const {
+        return bool(std::atomic_load(&publication_));
+    }
 
     /**
      * Configures the session-scoped HTTP command relay before joining RTC.
@@ -219,7 +229,7 @@ class StreamController {
     xmax_encoding_config encoding() const { return encoding_.config(); }
 
     /**
-     * Retains or updates uplink mirroring, applied by the RTC encoder when connected.
+     * Retains or updates uplink mirroring, applied by the RTC encoder during publication.
      *
      * @param[in] enabled Whether to horizontally mirror the published video.
      */
@@ -230,7 +240,7 @@ class StreamController {
             enabled,
             format_,
             quality_.up.level,
-            room_.joined() ? rtc_.get() : nullptr
+            publishing() ? rtc_.get() : nullptr
         );
     }
 
@@ -343,7 +353,12 @@ class StreamController {
     struct Publication;
 
     /**
-     * The active publication snapshot, replaced atomically when joining or leaving a room.
+     * Reports sustained submission errors to the owner of the current room.
+     */
+    std::function<void(Error)> publication_failure_;
+
+    /**
+     * The media-thread snapshot, installed on publication and cleared before leaving the room.
      */
     std::shared_ptr<Publication> publication_;
 

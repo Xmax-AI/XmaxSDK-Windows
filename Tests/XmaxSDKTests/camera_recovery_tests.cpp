@@ -366,7 +366,7 @@ static void close_releases_camera_during_remote_cleanup() {
         [script] { return std::make_unique<ScriptedCamera>(script); }
     );
     manager.create_local_camera_stream("scripted", {1080, 1920, 24}, false);
-    manager.connect(false);
+    manager.connect();
     auto disconnect = std::async(std::launch::async, [&] { manager.disconnect(false); });
     CHECK(entered.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
     {

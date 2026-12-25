@@ -55,15 +55,11 @@ class VeRtcManager final : public NativeRtcManager,
      * Creates the Volcengine instance and configures external capture before room entry.
      *
      * @param[in] app_id The application ID bound to the engine until destruction.
-     * @param[in] encoding The initial uplink video settings.
      */
     void initialize_engine(
-        const std::string& app_id,
-        VideoEncodingConfiguration encoding,
-        bool
+        const std::string& app_id
     ) override {
         app_id_ = app_id;
-        initial_encoding_ = encoding;
         EngineConfig config{};
         config.app_id = app_id_.c_str();
         engine_ = IRTCEngine::createRTCEngine(
@@ -94,7 +90,6 @@ class VeRtcManager final : public NativeRtcManager,
             ),
             "enableAudioFrameCallback"
         );
-        configure_video_encoding(encoding);
     }
 
     /**
@@ -106,11 +101,7 @@ class VeRtcManager final : public NativeRtcManager,
         // Room tokens are scoped to the application that issued them.
         if (app_id_ != c.app_id) {
             close();
-            initialize_engine(
-                c.app_id,
-                initial_encoding_,
-                false
-            );
+            initialize_engine(c.app_id);
         }
 
         room_ = engine_->createRTCRoom(c.room.c_str());
@@ -125,7 +116,9 @@ class VeRtcManager final : public NativeRtcManager,
     }
 
     /**
-     * Starts local publication once room entry succeeds.
+     * Starts local publication for the first generation in this room.
+     *
+     * @param[in] audio Whether the local source supplies PCM.
      */
     void publish(
         bool audio
@@ -647,11 +640,6 @@ class VeRtcManager final : public NativeRtcManager,
      * The application ID bound to the current Volcengine instance.
      */
     std::string app_id_;
-
-    /**
-     * The initial settings to restore if the session uses a different application ID.
-     */
-    VideoEncodingConfiguration initial_encoding_{};
 
     /**
      * Single Volcengine engine held until all callbacks have drained.

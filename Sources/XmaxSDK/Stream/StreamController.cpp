@@ -203,21 +203,23 @@ void StreamController::allocate() {
     rtc->set_remote_audio_volume(0.f);
 }
 
-void StreamController::initialize_engine(
-    VideoEncodingConfiguration encoding,
-    bool publish_audio
-) {
+/**
+ * Initializes the RTC engine while the server allocates the session.
+ */
+void StreamController::initialize_engine() {
     const std::string app_id(default_rtc_app_id(rtc_->provider()));
-    rtc_->initialize_engine(
-        app_id,
-        encoding,
-        publish_audio
-    );
+    rtc_->initialize_engine(app_id);
 }
 
+/**
+ * Joins the room without enabling local audio or video.
+ *
+ * @param[in] connection The validated RTC credentials.
+ * @param[in] callbacks Room callbacks retained until disconnection.
+ * @param[in] cancel The cooperative cancellation predicate.
+ */
 void StreamController::join(
     const RtcSessionConnection& connection,
-    bool publish_audio,
     RtcEventListener callbacks,
     const Cancel& cancel
 ) {
@@ -228,15 +230,34 @@ void StreamController::join(
     );
     require(connection.provider() == rtc_->provider(), XMAX_SESSION_ERROR, "RTC adapter mismatch");
     rtc_->select_remote_user(connection.bot);
-    auto publication = std::make_shared<Publication>();
-    publication->rtc = rtc_;
-    publication->failure = callbacks.failure;
+    publication_failure_ = callbacks.failure;
     room_.join(
         connection,
-        publish_audio,
         std::move(callbacks),
         cancel
     );
+}
+
+/**
+ * Enables media submission only after the provider accepts the selected tracks.
+ *
+ * @param[in] encoding The resolved uplink video settings.
+ * @param[in] audio Whether this stream supplies PCM.
+ */
+void StreamController::publish(
+    VideoEncodingConfiguration encoding,
+    bool audio
+) {
+    require(
+        room_.joined() && !publishing(),
+        XMAX_INVALID_STATE,
+        "Local publication requires an unused RTC connection"
+    );
+    auto publication = std::make_shared<Publication>();
+    publication->rtc = rtc_;
+    publication->failure = publication_failure_;
+    rtc_->configure_video_encoding(encoding);
+    rtc_->publish(audio);
     rtc_->observe_remote_media(true);
     std::atomic_store(
         &publication_,
@@ -248,12 +269,12 @@ void StreamController::join(
         [&](auto language) {
             return XmaxLogger::localized(
                        language,
-                       "RTC 已连接 (RTC Connected)",
-                       "RTC Connected"
+                       "本地流已发布 (Local Stream Published)",
+                       "Local Stream Published"
                    ) +
                    "\n└─ " +
                    std::to_string(format_.width) + " × " + std::to_string(format_.height) + " @ " +
-                   std::to_string(format_.fps) + " fps, audio=" + (publish_audio ? "on" : "off");
+                   std::to_string(format_.fps) + " fps, audio=" + (audio ? "on" : "off");
         }
     );
 }
@@ -277,9 +298,9 @@ void StreamController::start(
     Clock::time_point deadline
 ) {
     require(
-        room_.joined(),
+        publishing(),
         XMAX_INVALID_STATE,
-        "No RTC room is connected"
+        "Publish a local stream before generation"
     );
     rtc_->unsubscribe_remote_video();
     room_.task = task_id();
@@ -434,6 +455,7 @@ void StreamController::stop() noexcept {
         std::shared_ptr<Publication>{}
     );
     room_.leave();
+    publication_failure_ = {};
     rtc_.reset();
     quality_.reset_samples();
 }
@@ -457,7 +479,7 @@ void StreamController::push(
 void StreamController::audio_publication(
     bool enabled
 ) {
-    if (!room_.joined())
+    if (!publishing())
         return;
 
     rtc_->publish_local_audio(enabled);
@@ -504,7 +526,7 @@ void StreamController::encoding(
         value,
         format_,
         quality_.up.level,
-        room_.joined() ? rtc_.get() : nullptr
+        publishing() ? rtc_.get() : nullptr
     );
 }
 
@@ -517,8 +539,8 @@ xmax_quality_status StreamController::quality() const {
     xmax_quality_status value{};
     value.struct_size = sizeof(value);
     value.adaptive_enabled = quality_.enabled;
-    value.uplink_level = room_.joined() ? quality_.up.level : 0;
-    value.downlink_level = room_.joined() ? quality_.down.level : 0;
+    value.uplink_level = publishing() ? quality_.up.level : 0;
+    value.downlink_level = publishing() ? quality_.down.level : 0;
 
     if (value.uplink_level) {
         value.uplink = quality_at(quality_.up.level, false);

@@ -472,7 +472,7 @@ void XmaxRealtimeLifecycleManager::handle_failure(
             return;
     }
     auto scope = *lease->failure_scope;
-    if (lease->replaced && (state() == XMAX_CONNECTED || state() == XMAX_GENERATING))
+    if (lease->replaced && lease->publication_ready)
         scope = TerminationScope::Generation;
     auto pending = request_termination(
         scope,
