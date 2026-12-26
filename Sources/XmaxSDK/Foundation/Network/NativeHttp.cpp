@@ -348,14 +348,16 @@ class NativeHttp final : public Http {
         HttpResponse response;
         response.status = long(status);
 
-        for (const auto& item : std::vector<std::pair<DWORD, const wchar_t*>>{
-                 {WINHTTP_QUERY_ETAG, L"ETag"},
-                 {WINHTTP_QUERY_CONTENT_LENGTH, L"Content-Length"}
-             }) {
+        static constexpr std::pair<DWORD, const char*> response_headers[]{
+            {WINHTTP_QUERY_DATE, "Date"},
+            {WINHTTP_QUERY_ETAG, "ETag"},
+            {WINHTTP_QUERY_CONTENT_LENGTH, "Content-Length"}
+        };
+        for (const auto& [query, name] : response_headers) {
             DWORD bytes = 0;
             WinHttpQueryHeaders(
                 req,
-                item.first,
+                query,
                 WINHTTP_HEADER_NAME_BY_INDEX,
                 nullptr,
                 &bytes,
@@ -372,7 +374,7 @@ class NativeHttp final : public Http {
 
             if (WinHttpQueryHeaders(
                 req,
-                item.first,
+                query,
                 WINHTTP_HEADER_NAME_BY_INDEX,
                 value.data(),
                 &bytes,
@@ -408,7 +410,7 @@ class NativeHttp final : public Http {
                     nullptr
                 );
                 response.headers.emplace_back(
-                    item.first == WINHTTP_QUERY_ETAG ? "ETag" : "Content-Length",
+                    name,
                     std::move(text)
                 );
             }

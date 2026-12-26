@@ -11,8 +11,40 @@
 #include "Service/Network/ApiService.hpp"
 #include "Foundation/Runtime/RuntimeInfo.hpp"
 #include "Service/Network/ApiLogger.hpp"
+#include <algorithm>
+#include <cctype>
+#include <ctime>
+#include <iomanip>
+#include <locale>
+#include <sstream>
 
 namespace xmax::detail {
+
+// HTTP dates use English names and GMT regardless of the user's locale or time zone.
+static std::optional<int64_t> response_time(const HttpResponse& response) {
+    for (const auto& [name, value] : response.headers) {
+        if (name.size() != 4 || !std::equal(name.begin(), name.end(), "date",
+            [](unsigned char c, char expected) { return std::tolower(c) == expected; }))
+            continue;
+        if (value.size() != 29 || value.compare(25, 4, " GMT") != 0)
+            return std::nullopt;
+        std::tm utc{};
+        std::istringstream text(value);
+        text.imbue(std::locale::classic());
+        if (!(text >> std::get_time(&utc, "%a, %d %b %Y %H:%M:%S GMT")) || utc.tm_year < 70)
+            return std::nullopt;
+        const int day = utc.tm_mday;
+#ifdef _WIN32
+        const auto seconds = _mkgmtime64(&utc);
+#else
+        const auto seconds = timegm(&utc);
+#endif
+        if (seconds < 0 || utc.tm_mday != day)
+            return std::nullopt;
+        return seconds;
+    }
+    return std::nullopt;
+}
 
 /**
  * Validates HTTP and service envelopes and returns the verified data payload.
@@ -100,6 +132,7 @@ ApiService::ApiService(
  * @param[in] realtime Whether to use the realtime-session API endpoint.
  * @param[out] http_status Optional destination for the HTTP status received from transport.
  * @param[in] on_send Optional notification at the transport send boundary.
+ * @param[out] server_time Optional UTC seconds from this response's Date header, empty if unavailable.
  *
  * @return The data payload of a successfully validated service response.
  */
@@ -110,7 +143,8 @@ json ApiService::request(
     const Cancel& cancelled,
     bool realtime,
     int32_t* http_status,
-    std::function<void()> on_send
+    std::function<void()> on_send,
+    std::optional<int64_t>* server_time
 ) const {
     const auto& config = config_;
     require(
@@ -182,6 +216,8 @@ json ApiService::request(
             true
         );
 
+        if (server_time)
+            *server_time = response_time(response);
         return result;
     } catch (const std::exception& error) {
         if (received)

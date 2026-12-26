@@ -15,6 +15,8 @@
 #include "Foundation/Runtime/RuntimeInfo.hpp"
 #include "Stream/Quality/QualityHistory.hpp"
 #include "TestSupport.hpp"
+#include <algorithm>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -33,6 +35,7 @@ struct StorageHttp : Http {
     std::atomic<bool> safe{true}, fail{false}, block{false}, uploading{false};
     std::atomic<int> transfers_started{0};
     bool invalid_endpoint = false;
+    std::string sts_date;
     uint64_t streamed_size = 0;
     std::string streamed_prefix;
     HttpResponse request(const HttpRequest& input, const Cancel& cancel) override {
@@ -45,14 +48,18 @@ struct StorageHttp : Http {
         const auto response = [](json data) -> HttpResponse {
             return {200, json{{"success", true}, {"data", std::move(data)}}.dump()};
         };
-        if (input.url.find("/cos/sts") != std::string::npos)
-            return response(
+        if (input.url.find("/cos/sts") != std::string::npos) {
+            auto sts = response(
                 {{"bucket", "demo-123"},
                  {"region", "ap-test"},
                  {"prefix", "uploads/"},
                  {"endpoint", invalid_endpoint ? "http://insecure.test" : "https://cos.ap-test.myqcloud.com"},
                  {"credentials",
                   {{"accessKeyId", "id"}, {"secretAccessKey", "secret"}, {"sessionToken", "token"}}}});
+            if (!sts_date.empty())
+                sts.headers.emplace_back("dAtE", sts_date);
+            return sts;
+        }
         if (input.url.find("/cos/image/check") != std::string::npos) {
             CHECK(json::parse(input.body).contains("url"));
             return response({{"safe", safe.load()}, {"url", "https://approved.test/image.png"}});
@@ -105,6 +112,43 @@ static void crypto_vectors() {
     CHECK(hmac_sha1_hex("Jefe", "what do ya want for nothing?") ==
           "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79");
 }
+static void upload_signing_time() {
+    for (auto environment : {XMAX_ENVIRONMENT_CHINA, XMAX_ENVIRONMENT_GLOBAL}) {
+        auto http = std::make_shared<StorageHttp>();
+        Config config;
+        config.key = "offline-test";
+        config.environment = environment;
+        XmaxStorageManager storage(std::make_shared<ApiService>(config, http));
+        const uint8_t bytes[]{0, 1, 2, 3};
+        const auto sign_time = [&](const std::string& date) {
+            http->sts_date = date;
+            const auto count = http->calls.size();
+            storage.upload_data(bytes, sizeof(bytes), "reference.png", "", false);
+            CHECK(http->calls.size() == count + 2);
+            CHECK(http->calls[count].url == config.base_url() + "/cos/sts");
+            const auto& headers = http->calls.back().headers;
+            const auto it = std::find_if(headers.begin(), headers.end(), [](const auto& field) {
+                return field.first == "Authorization";
+            });
+            CHECK(it != headers.end());
+            std::smatch match;
+            const std::regex window("q-sign-time=([0-9]+);([0-9]+)&q-key-time=([0-9]+);([0-9]+)&");
+            CHECK(std::regex_search(it->second, match, window));
+            CHECK(match[1].str() == match[3].str() && match[2].str() == match[4].str());
+            const auto start = std::stoll(match[1].str());
+            CHECK(std::stoll(match[2].str()) - start == 960);
+            return start + 60;
+        };
+        CHECK(sign_time("Sat, 26 Dec 2026 05:54:08 GMT") == 1798264448);
+        CHECK(sign_time("Thu, 29 Feb 2024 00:00:00 GMT") == 1709164800);
+        for (const auto* date : {"", "invalid", "Fri, 31 Feb 2023 12:34:56 GMT"}) {
+            const auto before = std::time(nullptr);
+            const auto used = sign_time(date);
+            CHECK(used >= before && used <= std::time(nullptr));
+        }
+    }
+}
+
 static void upload_and_safety() {
     auto http = std::make_shared<StorageHttp>();
     XmaxStorageManager storage(api(http));
@@ -408,6 +452,7 @@ int main() {
     int failures = 0;
     for (auto test : std::vector<std::pair<const char*, void (*)()>>{
              {"SHA1 and HMAC standard vectors", crypto_vectors},
+             {"COS signing uses per-request STS time", upload_signing_time},
              {"upload and image safety", upload_and_safety},
              {"video container detection", video_upload_headers},
              {"image upload options", image_upload_options},

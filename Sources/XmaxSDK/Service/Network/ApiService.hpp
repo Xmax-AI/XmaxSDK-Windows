@@ -14,6 +14,7 @@
 #include "Service/Realtime/RealtimeModel.hpp"
 #include "Foundation/Logging/XmaxLogger.hpp"
 #include "Foundation/Network/HttpTransport.hpp"
+#include <optional>
 
 namespace xmax::detail {
 
@@ -46,6 +47,7 @@ class ApiService {
      * @param[in] realtime Whether to use the realtime-session API endpoint.
      * @param[out] http_status Optional destination for the HTTP status received from transport.
      * @param[in] on_send Optional notification at the transport send boundary.
+     * @param[out] server_time Optional UTC seconds from this response's Date header, empty if unavailable.
      *
      * @return The data payload of a successfully validated service response.
      */
@@ -56,7 +58,8 @@ class ApiService {
         const Cancel& cancelled,
         bool realtime = false,
         int32_t* http_status = nullptr,
-        std::function<void()> on_send = {}
+        std::function<void()> on_send = {},
+        std::optional<int64_t>* server_time = nullptr
     ) const;
 
     /**

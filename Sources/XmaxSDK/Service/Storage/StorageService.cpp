@@ -489,12 +489,9 @@ StoredFile StorageService::upload_source(
         "Media content must be nonempty"
     );
 
-    const auto sts = api_->request(
-        "GET",
-        "/cos/sts",
-        nullptr,
-        cancel
-    );
+    // Keep the time paired with this upload's credentials, including during concurrent uploads.
+    std::optional<int64_t> server_time;
+    const auto sts = api_->request("GET", "/cos/sts", nullptr, cancel, false, nullptr, {}, &server_time);
     const auto bucket = required(
         sts,
         "bucket"
@@ -592,7 +589,8 @@ StoredFile StorageService::upload_source(
         host = bucket + "." + host;
 
     const auto now = std::chrono::system_clock::now().time_since_epoch();
-    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now).count();
+    // Preserve the legacy local clock fallback if an intermediary omits the Date header.
+    const auto seconds = server_time.value_or(std::chrono::duration_cast<std::chrono::seconds>(now).count());
     const auto object = prefix +
                         std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now).count()) +
                         "_" + storage_uuid();
