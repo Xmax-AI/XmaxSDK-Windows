@@ -17,7 +17,10 @@
 #include "Core/Realtime/XmaxRealtimeConnectionManager.hpp"
 #include "Core/Realtime/XmaxRealtimeGenerationManager.hpp"
 #include "Stream/StreamController.hpp"
+#include <functional>
+#include <mutex>
 #include <optional>
+#include <unordered_map>
 
 namespace xmax::detail {
 
@@ -394,6 +397,17 @@ class XmaxRealtimeManager {
     }
 
     /**
+     * Attaches a preview worker or waits for its last wakeup to finish before detaching.
+     *
+     * @param[in] context The identity of this worker, independent of other attached views.
+     * @param[in] signal A nonblocking wakeup receiving the current stream revision, or empty to detach.
+     */
+    void set_local_preview_signal(
+        void* context,
+        std::function<void(uint64_t)> signal
+    );
+
+    /**
      * Acquires the latest local preview frame, transferring ownership to the caller.
      *
      * @param[in] revision The expected stream revision, or zero to accept the current stream.
@@ -603,6 +617,16 @@ class XmaxRealtimeManager {
      * Serializes binding revision changes with asynchronous fault admission.
      */
     mutable std::mutex media_binding_mutex_;
+
+    /**
+     * Serializes internal wakeups with removal of their borrowed contexts.
+     */
+    std::mutex preview_signals_mutex_;
+
+    /**
+     * Preview workers keyed by registration so overlapping view lifetimes detach independently.
+     */
+    std::unordered_map<void*, std::function<void(uint64_t)>> preview_signals_;
 
     /**
      * The failed binding, read atomically by source callbacks; first-fault acceptance is serialized.

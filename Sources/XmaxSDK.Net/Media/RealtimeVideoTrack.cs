@@ -8,6 +8,8 @@
 //  Copyright (c) 2026 XMAX.AI PTE. LTD.
 //
 
+using Xmax.SDK.Rendering;
+
 namespace Xmax.SDK;
 
 /// <summary>A realtime video binding with stable identity and current media metadata.</summary>
@@ -57,6 +59,14 @@ public sealed class RealtimeVideoTrack
 
     internal void UpdateFormat(RealtimeVideoFormat? value) { lock (metadata) format = value; }
     internal void UpdateDevice(CameraDevice? value) { lock (metadata) device = value; }
+
+    /// <summary>Subscribes a view to local frames for this track's lifetime.</summary>
+    internal LocalPreviewSignal? SubscribeToPreview(
+        CancellationToken stop
+    ) => owner.SubscribeToPreview(
+        revision,
+        stop
+    );
 
     /// <summary>Acquires the latest owned frame for this track, if one is available.</summary>
     public XmaxVideoFrame? TryAcquireFrame() => TryAcquireFrame(out _);

@@ -21,12 +21,14 @@ namespace xmax::detail {
  * @param[in] normalize_chroma Whether to interleave I420 chroma into NV12.
  * @param[in] crop_to_fit Whether to crop the center to the target aspect ratio before scaling.
  *     Pass false to scale the entire source rectangle.
+ * @param[in] buffers The camera pool for scaled planes, empty for independently allocated output.
  */
 Frame copy_scaled_video_frame(
     const xmax_video_frame& source,
     xmax_video_format format,
     bool normalize_chroma,
-    bool crop_to_fit = true
+    bool crop_to_fit = true,
+    const std::weak_ptr<FrameBufferPool>& buffers = {}
 );
 
 } // namespace xmax::detail

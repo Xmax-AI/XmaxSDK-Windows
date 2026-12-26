@@ -454,6 +454,96 @@ try
         Check(!sink.IsRequestingFrames, "source becomes inert after destruction");
         sink.PushBgra(pixels, stride, 2000);
     });
+    await Test("local preview coalesces notifications and isolates replacement streams", async () =>
+    {
+        using var client = new XmaxClient();
+        await using var realtime = client.CreateRealtimeManager();
+        var source = new ExternalTestSource(format: new(640, 320));
+        var track = (await realtime.CreateExternalVideoStreamAsync(source)).VideoTrack;
+        var pixels = new byte[640 * 320 * 4];
+        using var stop = new CancellationTokenSource();
+        using var signal = track.SubscribeToPreview(stop.Token) ?? throw new Exception("Missing preview signal");
+        await signal.WaitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        var pending = signal.WaitAsync();
+        Check(!pending.IsCompleted, "an idle view waits for a notification");
+        source.Sink!.PushBgra(pixels, 640 * 4, 1000);
+        await pending.WaitAsync(TimeSpan.FromSeconds(2));
+
+        using (var overlapping = track.SubscribeToPreview(stop.Token)!)
+        {
+            await overlapping.WaitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+            var next = overlapping.WaitAsync();
+            source.Sink.PushBgra(pixels, 640 * 4, 2000);
+            await next.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        pixels[0] = 127;
+        source.Sink.PushBgra(pixels, 640 * 4, 3000);
+        await signal.WaitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        using var latest = track.TryAcquireFrame() ?? throw new Exception("Missing latest frame");
+        Check(latest.TimestampMicroseconds == 3000 && latest.CopyBgra()[0] == 127, "latest pixels win");
+        var idle = signal.WaitAsync();
+        Check(!idle.IsCompleted, "a burst leaves no queued notifications");
+        source.Sink.PushBgra(pixels, 640 * 4, 4000);
+        await idle.WaitAsync(TimeSpan.FromSeconds(2));
+
+        await realtime.StopExternalVideoStreamAsync();
+        var stale = signal.WaitAsync();
+        var replacement = new ExternalTestSource(format: new(640, 320));
+        var current = (await realtime.CreateExternalVideoStreamAsync(replacement)).VideoTrack;
+        replacement.Sink!.PushBgra(pixels, 640 * 4, 1000);
+        Check(!stale.IsCompleted, "old track did not receive a replacement notification");
+        stop.Cancel();
+        await ThrowsAsync<OperationCanceledException>(() => stale.WaitAsync(TimeSpan.FromSeconds(2)));
+        using var live = current.SubscribeToPreview(CancellationToken.None)!;
+        await live.WaitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        var waiting = live.WaitAsync();
+        await realtime.DisposeAsync();
+        await ThrowsAsync<OperationCanceledException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(2)));
+    });
+    await Test("preview pump handles frames before attachment and after an idle interval", async () =>
+    {
+        using var client = new XmaxClient();
+        await using var realtime = client.CreateRealtimeManager();
+        var source = new ExternalTestSource(format: new(640, 320));
+        var stream = await realtime.CreateExternalVideoStreamAsync(source);
+        var sink = source.Sink!;
+        var pixels = new byte[640 * 320 * 4];
+        new Random(14).NextBytes(pixels);
+        sink.PushBgra(pixels, 640 * 4, 1000);
+        var failure = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pump = new VideoFramePump(stream.VideoTrack, error => failure.TrySetResult(error));
+        try
+        {
+            for (int i = 1; i <= 3; ++i)
+            {
+                if (i > 1)
+                {
+                    pixels[0]++;
+                    sink.PushBgra(pixels, 640 * 4, i * 1000);
+                }
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                XmaxVideoFrame? frame;
+                while ((frame = pump.Frames.Take(out _)) is null)
+                {
+                    if (failure.Task.IsCompleted)
+                        throw await failure.Task;
+                    await Task.Delay(5, timeout.Token);
+                }
+                using (frame)
+                {
+                    Check(frame.TimestampMicroseconds == i * 1000, "frame order");
+                    Check(frame.CopyBgra().SequenceEqual(pixels), "preserve all preview bytes");
+                }
+            }
+        }
+        finally
+        {
+            await pump.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        sink.PushBgra(pixels, 640 * 4, 4000);
+        using var retained = stream.VideoTrack.TryAcquireFrame();
+        Check(retained?.TimestampMicroseconds == 4000 && !failure.Task.IsCompleted, "stopped view detached");
+    });
     await Test("external stream starts without a frame and resizes original source pixels", async () =>
     {
         using var client = new XmaxClient();

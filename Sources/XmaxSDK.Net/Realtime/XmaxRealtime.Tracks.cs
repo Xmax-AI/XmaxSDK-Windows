@@ -9,12 +9,34 @@
 //
 
 using Xmax.SDK.Interop;
+using Xmax.SDK.Rendering;
 using Xmax.SDK.Runtime;
 
 namespace Xmax.SDK;
 
 internal sealed partial class XmaxRealtime
 {
+    /// <summary>Returns a preview wakeup, or null for a native runtime predating the signal.</summary>
+    internal LocalPreviewSignal? SubscribeToPreview(
+        ulong revision,
+        CancellationToken stop
+    )
+    {
+        try
+        {
+            return new LocalPreviewSignal(
+                handle,
+                revision,
+                eventsStop.Token,
+                stop
+            );
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
     internal unsafe XmaxVideoFrame? AcquireLocalFrame(ulong revision)
     {
         if (handle.IsClosed) return null;

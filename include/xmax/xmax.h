@@ -3004,6 +3004,34 @@ XMAX_API xmax_result XMAX_CALL xmax_realtime_create_external_video_stream_with_e
     const xmax_encoding_config* encoding
 );
 
+#if defined(XMAX_BUILDING_SDK)
+/**
+ * Wakes an SDK preview worker without acquiring pixels or invoking application code.
+ *
+ * @param[in] context The registered worker context.
+ */
+typedef void(XMAX_CALL* xmax_preview_signal_fn)(
+    void* context
+);
+
+/**
+ * Registers an internal .NET preview signal or synchronously detaches it.
+ *
+ * @param[in] realtime The realtime controller.
+ * @param[in] revision The local stream identity, preserved across camera switches.
+ * @param[in] context A unique worker context retained by the caller until detachment returns.
+ * @param[in] signal A nonblocking wakeup that must not reenter the SDK, or NULL to detach.
+ *
+ * @return XMAX_OK on success or a negative SDK error code on failure.
+ */
+XMAX_API xmax_result XMAX_CALL xmax_realtime_set_local_preview_signal(
+    xmax_realtime realtime,
+    uint64_t revision,
+    void* context,
+    xmax_preview_signal_fn signal
+);
+#endif
+
 /**
  * Takes the latest available frame from the specified media binding.
  *

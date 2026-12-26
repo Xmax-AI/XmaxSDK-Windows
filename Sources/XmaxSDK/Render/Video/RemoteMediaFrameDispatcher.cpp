@@ -161,6 +161,7 @@ void RemoteMediaFrameDispatcher::shutdown() {
         stopped_ = true;
         stream_ = 0;
         local_revision_ = 0;
+        local_buffers_.reset();
         ready_.notify_all();
     }
     player_.shutdown();
@@ -190,7 +191,11 @@ RemoteMediaListener RemoteMediaFrameDispatcher::local_listener(
             if (packet->video->format != XMAX_BGRA) {
                 auto pixels = bgra_frame(*packet->video);
                 pixels.metadata = std::move(packet->video->metadata);
-                *packet->video = std::move(pixels);
+                // The temporary returns the planar input to its pool before the callback runs.
+                std::swap(
+                    *packet->video,
+                    pixels
+                );
             }
             callback(std::move(packet));
         };
@@ -198,6 +203,7 @@ RemoteMediaListener RemoteMediaFrameDispatcher::local_listener(
     std::lock_guard lock(ingress_);
     const bool enabled = stream_ && receiver;
     auto previous = local_->replace(std::move(receiver));
+    local_buffers_.reset();
     local_revision_ = enabled ? ++next_stream_id : 0;
     return previous;
 }
@@ -212,12 +218,27 @@ void RemoteMediaFrameDispatcher::local_video(
         size_t(source.width) * source.height * 4 > local_->max_bytes)
         return;
 
+    auto pool = source.buffers.lock();
+    if (!pool) {
+        std::lock_guard lock(ingress_);
+        if (revision != local_revision_)
+            return;
+        if (!local_buffers_)
+            local_buffers_ = std::make_shared<FrameBufferPool>();
+        pool = local_buffers_;
+    }
+
     auto packet = std::make_shared<RemoteMediaFrame>();
     packet->type = XMAX_MEDIA_VIDEO;
     packet->stream_id = revision;
     packet->presentation_time = {source.timestamp_us, 1000000};
     packet->discontinuous = false;
-    packet->video = std::make_shared<Frame>(Frame::copy(source.view()));
+    packet->video = std::make_shared<Frame>(
+        Frame::copy(
+            source.view(),
+            pool
+        )
+    );
     packet->video->metadata.task_id = task;
     packet->video->metadata.frame_id = id;
 
@@ -237,6 +258,7 @@ void RemoteMediaFrameDispatcher::rebind(uint64_t token, uint64_t stream) {
     immediate_->clear();
     playback_->clear();
     local_->clear();
+    local_buffers_.reset();
     local_revision_ = stream && local_->listening() ? ++next_stream_id : 0;
     ready_.notify_all();
 }

@@ -234,6 +234,9 @@ internal static unsafe partial class NativeMethods
     internal static partial int xmax_realtime_create_external_video_stream_with_encoding(nint @realtime, xmax_external_media_config* @source, xmax_video_format* @processing_format, xmax_video_format* @resolved_format, nint* @sink, xmax_encoding_config* @encoding);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int xmax_realtime_set_local_preview_signal(nint @realtime, ulong @revision, void* @context, nint @signal);
+    [LibraryImport(Library)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int xmax_realtime_acquire_stream_frame(nint @realtime, int @local, ulong @revision, nint* @frame);
     [LibraryImport(Library)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

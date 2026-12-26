@@ -397,9 +397,19 @@ void camera_stream_generation_lifecycle() {
     rtc->callbacks.frame(pixels(64, 32, 250000));
     CHECK(!sdk.acquire_result(remote, content_revision) && content_revision == unpublished_revision);
 
+    std::atomic<uint64_t> signaled_revision{0};
+    sdk.set_local_preview_signal(
+        &signaled_revision,
+        [&](uint64_t revision) { signaled_revision = revision; }
+    );
     const auto switching = Clock::now();
     sdk.switch_camera("camera-two");
     CHECK(Clock::now() - switching >= 500ms);
+    CHECK(signaled_revision == local);
+    sdk.set_local_preview_signal(
+        &signaled_revision,
+        {}
+    );
     CHECK(sdk.local_stream_revision() == local && sdk.acquire_local_frame(local));
     wait_until([&] { return !!sdk.acquire_result(remote, content_revision); });
     expect_error(XMAX_MEDIA_ERROR, [&] { sdk.switch_camera(""); });

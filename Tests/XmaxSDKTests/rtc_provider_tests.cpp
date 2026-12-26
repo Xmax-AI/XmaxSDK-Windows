@@ -234,6 +234,68 @@ void signaling() {
                  [&] { encode_message(json(std::string(65536, 'v')).dump(), "id", RtcProvider::vertc); });
 }
 
+void trtc_pixel_packing() {
+    std::vector<uint8_t> packed;
+    for (auto format : {XMAX_NV12, XMAX_I420, XMAX_BGRA}) {
+        for (unsigned width : {2u, 6u, 8u, 10u, 14u, 16u, 18u, 30u, 32u, 34u, 62u, 64u, 70u}) {
+            Frame frame;
+            frame.width = width;
+            frame.height = 10;
+            frame.format = format;
+            for (unsigned p = 0; p < (format == XMAX_BGRA ? 1u : format == XMAX_NV12 ? 2u : 3u); ++p) {
+                const auto active = format == XMAX_BGRA        ? width * 4
+                                    : p && format == XMAX_I420 ? width / 2
+                                                               : width;
+                const auto rows = p == 0 ? frame.height : frame.height / 2;
+                frame.strides[p] = active + 3 + 2 * p;
+                auto& bytes = frame.planes[p];
+                bytes.resize((rows - 1) * frame.strides[p] + active);
+                for (size_t i = 0; i < bytes.size(); ++i)
+                    bytes[i] = uint8_t(i * 73 + i / 7 + 53 * p);
+            }
+            const auto pixels = width * frame.height;
+            for (bool mirror : {false, true}) {
+                pack_trtc_video(frame, mirror, packed);
+                CHECK(packed.size() == pixels * 3 / 2);
+                for (unsigned y = 0; y < frame.height; y += 2) {
+                    for (unsigned x = 0; x < width; x += 2) {
+                        int b = 0, g = 0, r = 0;
+                        for (unsigned dy = 0; dy < 2; ++dy) {
+                            const auto* row = frame.planes[0].data() + (y + dy) * frame.strides[0];
+                            for (unsigned dx = 0; dx < 2; ++dx) {
+                                const auto src = mirror ? width - 1 - x - dx : x + dx;
+                                int luma = row[src];
+                                if (format == XMAX_BGRA) {
+                                    const auto* color = row + 4 * src;
+                                    b += color[0];
+                                    g += color[1];
+                                    r += color[2];
+                                    luma = 16 + (25 * color[0] + 129 * color[1] + 66 * color[2] + 128) / 256;
+                                }
+                                CHECK(packed[(y + dy) * width + x + dx] == luma);
+                            }
+                        }
+                        const auto index = y / 2 * (width / 2) + x / 2;
+                        const auto src = mirror ? width / 2 - 1 - x / 2 : x / 2;
+                        const auto u = packed[pixels + index];
+                        const auto v = packed[pixels + pixels / 4 + index];
+                        if (format == XMAX_BGRA) {
+                            CHECK(u == (131584 + 112 * b - 74 * g - 38 * r) / 1024);
+                            CHECK(v == (131584 - 18 * b - 94 * g + 112 * r) / 1024);
+                        } else if (format == XMAX_NV12) {
+                            const auto off = y / 2 * frame.strides[1] + 2 * src;
+                            CHECK(u == frame.planes[1][off] && v == frame.planes[1][off + 1]);
+                        } else {
+                            CHECK(u == frame.planes[1][y / 2 * frame.strides[1] + src]);
+                            CHECK(v == frame.planes[2][y / 2 * frame.strides[2] + src]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 void media() {
     EncodingController encoding(200000);
     encoding.provider(RtcProvider::trtc);
@@ -521,6 +583,7 @@ int main() {
         session_protocol();
         credentials();
         signaling();
+        trtc_pixel_packing();
         media();
         decoded_video_confirmation();
         trtc_render_clock();

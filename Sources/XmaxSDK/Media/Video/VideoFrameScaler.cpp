@@ -47,8 +47,11 @@ void resize_plane(
     const auto height = destination.height / subsampling;
     const auto stride = width * channels;
     destination.strides[plane] = stride;
+    destination.prepare_plane(
+        plane,
+        stride * height
+    );
     auto& output = destination.planes[plane];
-    output.resize(stride * height);
     const auto* input = source.planes[plane] + crop.y / subsampling * source.strides[plane] +
                         crop.x / subsampling * channels;
     resample_video_plane(input, source.strides[plane], crop.width / subsampling, crop.height / subsampling,
@@ -78,7 +81,8 @@ Frame copy_scaled_video_frame(
     const xmax_video_frame& source,
     xmax_video_format format,
     bool normalize_chroma,
-    bool crop_to_fit
+    bool crop_to_fit,
+    const std::weak_ptr<FrameBufferPool>& buffers
 ) {
     const bool convert = normalize_chroma && source.pixel_format == XMAX_I420;
     if (!convert && source.width == format.width && source.height == format.height)
@@ -86,6 +90,7 @@ Frame copy_scaled_video_frame(
 
     validate_frame(source);
     Frame destination;
+    destination.buffers = buffers;
     destination.format = convert ? XMAX_NV12 : source.pixel_format;
     destination.width = format.width;
     destination.height = format.height;

@@ -300,11 +300,21 @@ void CameraController::start(
             if (frame.width == before_rotation.width && frame.height == before_rotation.height) {
                 validate_frame(frame.view());
             } else {
-                auto scaled = copy_scaled_video_frame(frame.view(), before_rotation, false);
+                auto scaled = copy_scaled_video_frame(
+                    frame.view(),
+                    before_rotation,
+                    false,
+                    true,
+                    frame.buffers
+                );
                 scaled.presentation_mirrored = frame.presentation_mirrored;
                 scaled.color_primaries = frame.color_primaries;
                 scaled.color_transfer = frame.color_transfer;
-                frame = std::move(scaled);
+                // Release the captured planes through their original frame after scaling.
+                std::swap(
+                    frame,
+                    scaled
+                );
             }
             if (processing.rotation) {
                 if (frame.format == XMAX_I420)

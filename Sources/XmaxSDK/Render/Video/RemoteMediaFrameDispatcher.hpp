@@ -96,6 +96,12 @@ class RemoteMediaFrameDispatcher {
     std::unique_ptr<Delivery> local_;
 
     /**
+     * Storage for local inputs without a camera pool, scoped to the active listener and stream.
+     * Access is serialized by ingress_.
+     */
+    std::shared_ptr<FrameBufferPool> local_buffers_;
+
+    /**
      * The observed input stream revision, distinct from its remote result timeline.
      */
     std::atomic<uint64_t> local_revision_{0};

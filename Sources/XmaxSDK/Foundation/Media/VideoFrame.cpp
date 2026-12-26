@@ -14,6 +14,70 @@
 namespace xmax::detail {
 
 /**
+ * Matches the full size so a reused vector needs neither growth nor zero filling.
+ */
+std::vector<uint8_t> FrameBufferPool::acquire(
+    size_t bytes
+) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& plane : idle_) {
+            if (plane.size() == bytes) {
+                retained_ -= plane.capacity();
+                return std::exchange(plane, {});
+            }
+        }
+    }
+    return std::vector<uint8_t>(bytes);
+}
+
+/**
+ * Bounds unused memory independently of the number of frames retained by an application.
+ */
+void FrameBufferPool::release(
+    std::vector<uint8_t> plane
+) noexcept {
+    constexpr size_t budget = 32 * 1024 * 1024;
+    if (plane.empty() || plane.capacity() > budget)
+        return;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (plane.capacity() > budget - retained_)
+        return;
+    for (auto& slot : idle_) {
+        if (slot.empty()) {
+            retained_ += plane.capacity();
+            slot = std::move(plane);
+            return;
+        }
+    }
+}
+
+/**
+ * Only the final frame owner can return pixels that may still be borrowed by a frame handle.
+ */
+Frame::~Frame() {
+    if (auto pool = buffers.lock()) {
+        for (auto& plane : planes)
+            if (!plane.empty())
+                pool->release(std::move(plane));
+    }
+}
+
+/**
+ * Uses the originating pool only when the entire output plane will be written.
+ */
+void Frame::prepare_plane(
+    size_t plane,
+    size_t bytes
+) {
+    if (auto pool = buffers.lock())
+        planes[plane] = pool->acquire(bytes);
+    else
+        planes[plane].resize(bytes);
+}
+
+/**
  * Validates video layout dimensions and frame rate independently of generation model limits.
  *
  * @param[in] f Even dimensions in [2, 8192] and a positive nominal frame rate.
@@ -89,18 +153,16 @@ void validate_frame(
 }
 
 /**
- * Validates an external frame view and copies its active rows into owned storage.
- *
- * @param[in] s The read-only pixel view with valid pointers, byte strides, and complete accessible sizes.
- *
- * @return A frame owning its pixels independently of the source planes.
+ * Copies only the active bytes of each row, leaving no padding from the source or a previous frame.
  */
 Frame Frame::copy(
-    const xmax_video_frame& s
+    const xmax_video_frame& s,
+    const std::weak_ptr<FrameBufferPool>& pool
 ) {
     validate_frame(s);
 
     Frame f;
+    f.buffers = pool;
     f.format = s.pixel_format;
     f.width = s.width;
     f.height = s.height;
@@ -114,7 +176,10 @@ Frame Frame::copy(
                                      ? size_t(s.width) * 4
                                      : (p == 0 || s.pixel_format == XMAX_NV12 ? s.width : s.width / 2);
         f.strides[p] = row_bytes;
-        f.planes[p].resize(rows * row_bytes);
+        f.prepare_plane(
+            p,
+            rows * row_bytes
+        );
 
         for (size_t y = 0; y < rows; ++y)
             std::memcpy(

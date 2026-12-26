@@ -12,6 +12,7 @@
 #include "Foundation/Logging/XmaxLogger.hpp"
 #include "Foundation/Media/Camera/CameraCapture.hpp"
 #include "Foundation/Media/Camera/CameraCaptureFormat.hpp"
+#include "Foundation/Media/FrameConverter.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -403,6 +404,11 @@ struct Devices {
 struct CaptureState {
 
     /**
+     * Shared by this camera's capture and derived preview frames until the reader is released.
+     */
+    const std::shared_ptr<FrameBufferPool> buffers = std::make_shared<FrameBufferPool>();
+
+    /**
      * The mutex protecting the reader, media type, and stop state while serializing sample delivery.
      */
     std::mutex mutex;
@@ -497,8 +503,14 @@ struct CaptureState {
         const auto chroma_rows = height / 2;
         frame.format = XMAX_NV12;
         frame.strides[0] = frame.strides[1] = width;
-        frame.planes[0].resize(size_t(width) * height);
-        frame.planes[1].resize(size_t(width) * chroma_rows);
+        frame.prepare_plane(
+            0,
+            size_t(width) * height
+        );
+        frame.prepare_plane(
+            1,
+            size_t(width) * chroma_rows
+        );
 
         Com<IMF2DBuffer2> surface;
         BYTE* pixels = nullptr;
@@ -549,6 +561,7 @@ struct CaptureState {
         );
 
         Frame frame;
+        frame.buffers = buffers;
         frame.width = width;
         frame.height = height;
         frame.timestamp_us =
@@ -566,9 +579,21 @@ struct CaptureState {
         return rotate_camera_frame(std::move(frame), angle);
     }
 
-    void copy_bgra(IMFMediaBuffer* buffer, Frame& frame) {
+    /**
+     * Locks the negotiated RGB32 surface and copies its logical rows before unlocking.
+     *
+     * @param[in] buffer The borrowed Media Foundation sample buffer.
+     * @param[out] frame The camera frame receiving opaque BGRA pixels.
+     */
+    void copy_bgra(
+        IMFMediaBuffer* buffer,
+        Frame& frame
+    ) {
         frame.strides[0] = size_t(width) * 4;
-        frame.planes[0].resize(frame.strides[0] * height);
+        frame.prepare_plane(
+            0,
+            frame.strides[0] * height
+        );
 
         Com<IMF2DBuffer> plane;
         BYTE* pixels = nullptr;
@@ -591,12 +616,13 @@ struct CaptureState {
                 );
             }
 
-            for (UINT32 y = 0; y < height; ++y)
-                std::memcpy(
-                    frame.planes[0].data() + y * frame.strides[0],
-                    pixels + ptrdiff_t(y) * pitch,
-                    frame.strides[0]
-                );
+            copy_camera_rgb32(
+                pixels,
+                pitch,
+                frame.planes[0].data(),
+                width,
+                height
+            );
 
             plane->Unlock2D();
         } else {
@@ -623,21 +649,16 @@ struct CaptureState {
             if (pitch < 0)
                 pixels += row * (height - 1);
 
-            for (UINT32 y = 0; y < height; ++y)
-                std::memcpy(
-                    frame.planes[0].data() + y * frame.strides[0],
-                    pixels + ptrdiff_t(y) * pitch,
-                    frame.strides[0]
-                );
+            copy_camera_rgb32(
+                pixels,
+                pitch,
+                frame.planes[0].data(),
+                width,
+                height
+            );
 
             buffer->Unlock();
         }
-
-        auto* owned_pixels = frame.planes[0].data();
-
-        for (size_t i = 3; i < frame.planes[0].size(); i += 4)
-            owned_pixels[i] = 255;
-
     }
 
     void fail(const Error& error) noexcept {

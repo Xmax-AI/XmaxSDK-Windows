@@ -2021,6 +2021,37 @@ xmax_result XMAX_CALL xmax_realtime_start_generation(
     });
 }
 
+/**
+ * Routes wakeups by stream identity without replacing the submitted media listener.
+ */
+xmax_result XMAX_CALL xmax_realtime_set_local_preview_signal(
+    xmax_realtime realtime,
+    uint64_t revision,
+    void* context,
+    xmax_preview_signal_fn signal
+) {
+    return protect(
+        __func__,
+        [&] {
+            handle(realtime);
+            handle(context);
+            std::function<void(uint64_t)> notify;
+            if (signal) {
+                notify = [context, revision, signal](
+                    uint64_t current
+                ) {
+                    if (revision == current)
+                        signal(context);
+                };
+            }
+            realtime->session->set_local_preview_signal(
+                context,
+                std::move(notify)
+            );
+        }
+    );
+}
+
 xmax_result XMAX_CALL xmax_realtime_acquire_stream_frame(
     xmax_realtime realtime,
     int32_t local,

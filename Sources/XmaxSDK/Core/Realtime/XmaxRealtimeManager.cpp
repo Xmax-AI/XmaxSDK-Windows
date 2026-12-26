@@ -354,6 +354,23 @@ void XmaxRealtimeManager::complete_external_stream(
 }
 
 /**
+ * Keeps detachment synchronous so the view can release its callback context on return.
+ */
+void XmaxRealtimeManager::set_local_preview_signal(
+    void* context,
+    std::function<void(uint64_t)> signal
+) {
+    std::lock_guard lock(preview_signals_mutex_);
+    if (signal)
+        preview_signals_.insert_or_assign(
+            context,
+            std::move(signal)
+        );
+    else
+        preview_signals_.erase(context);
+}
+
+/**
  * Binds local preview to a new media revision, rejecting earlier frames.
  */
 void XmaxRealtimeManager::bind_local(bool preserve_stream) {
@@ -369,8 +386,18 @@ void XmaxRealtimeManager::bind_local(bool preserve_stream) {
     failed_media_epoch_ = 0;
     render_.bind_local(token);
     media_.external().preview(
-        [this, token, first_frame = true](Frame frame) mutable {
-            render_.receive_local(std::move(frame), token);
+        [this, token, revision = local_stream_revision(), first_frame = true](
+            Frame frame
+        ) mutable {
+            render_.receive_local(
+                std::move(frame),
+                token
+            );
+            {
+                std::lock_guard signals(preview_signals_mutex_);
+                for (const auto& entry : preview_signals_)
+                    entry.second(revision);
+            }
             if (std::exchange(first_frame, false) && camera_preview_pending_) {
                 lifecycle_.enqueue([this, token] {
                     if (media_epoch_ != token)
