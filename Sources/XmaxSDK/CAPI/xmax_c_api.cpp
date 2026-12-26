@@ -249,8 +249,8 @@ void sized(
 }
 
 /**
- * Validates the event buffer before consuming a queued event. Older ABI v2 callers provide
- * the complete prefix through error details, without the appended startup snapshot.
+ * Validates the event buffer before consuming a queued event. Older ABI v2 buffers end
+ * after the error details or after the original startup stages.
  *
  * @param[in] info The caller's size-tagged output buffer.
  * @return The number of bytes supported by both caller and runtime.
@@ -259,12 +259,13 @@ uint32_t event_info_size(
     const xmax_event_info* info
 ) {
     constexpr auto prefix = offsetof(xmax_event_info, timing);
+    constexpr auto stages = prefix + offsetof(xmax_realtime_timing, remote_publication_wait_ms);
     require(
-        info && (info->struct_size == prefix || info->struct_size >= sizeof(*info)),
+        info && (info->struct_size == prefix || info->struct_size == stages || info->struct_size >= sizeof(*info)),
         XMAX_INVALID_ARGUMENT,
         "Missing or incompatible event information size"
     );
-    return info->struct_size == prefix ? uint32_t(prefix) : uint32_t(sizeof(*info));
+    return std::min(info->struct_size, uint32_t(sizeof(*info)));
 }
 
 /**

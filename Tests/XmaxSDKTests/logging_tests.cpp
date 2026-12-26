@@ -226,13 +226,17 @@ static void rtc_statistics() {
     CHECK(error.find("RTC_ERROR_TOKEN_SENTINEL") == std::string::npos);
 }
 /**
- * Verifies that the diagnostic intervals never add to the public startup timeline.
+ * Verifies that remote video intervals reach the listener without increasing startup totals.
  */
 static void remote_video_timing() {
     using namespace std::chrono_literals;
     XmaxLogger::configure(XMAX_LOG_PERFORMANCE, XMAX_LOG_CHINESE);
     auto now = Clock::time_point{};
-    RealtimeTiming timing([&] { return now; });
+    xmax_realtime_timing received{};
+    RealtimeTiming timing(
+        [&] { return now; },
+        [&](const xmax_realtime_timing& value, const Error*) { received = value; }
+    );
     const auto remote = timing.bind_remote();
     timing.begin();
     timing.record(RealtimeTiming::subscription);
@@ -259,6 +263,9 @@ static void remote_video_timing() {
     CHECK(text.find("当前任务首帧确认：55.0 ms") != std::string::npos);
     const auto snapshot = timing.snapshot();
     CHECK(snapshot.remote_stream_wait_ms == 42 && snapshot.first_frame_ms == 73 && snapshot.total_ms == 115);
+    CHECK(received.remote_publication_wait_ms == 40 && received.remote_subscription_request_ms == 2);
+    CHECK(received.first_decoded_frame_ms == 18 && received.task_first_frame_confirmation_ms == 55);
+    CHECK(received.remote_subscription_reused == 0);
 
     // Agora may retain a binding across tasks. Ignore arrivals predating the new start.
     XmaxLogger::configure(XMAX_LOG_PERFORMANCE, XMAX_LOG_ENGLISH);
@@ -275,6 +282,8 @@ static void remote_video_timing() {
     CHECK(text.find("Remote Subscription Request: Already Subscribed") != std::string::npos);
     CHECK(text.find("First Decoded Frame Arrival: 12.0 ms") != std::string::npos);
     CHECK(text.find("Current Task First Frame Confirmation: 0.0 ms") != std::string::npos);
+    CHECK(received.remote_subscription_reused == 1 && received.remote_subscription_request_ms < 0);
+    CHECK(received.first_decoded_frame_ms == 12 && received.task_first_frame_confirmation_ms == 0);
 
     // A TRTC callback can arrive during the synchronous renderer binding.
     remote->unsubscribed();
@@ -289,6 +298,7 @@ static void remote_video_timing() {
     CHECK(text.find("Remote Subscription Request: 2.0 ms") != std::string::npos);
     CHECK(text.find("First Decoded Frame Arrival: 0.0 ms") != std::string::npos);
     CHECK(text.find("Current Task First Frame Confirmation") == std::string::npos);
+    CHECK(received.first_decoded_frame_ms == 0 && received.task_first_frame_confirmation_ms < 0);
 
     remote->unpublished();
     timing.begin();
@@ -297,16 +307,30 @@ static void remote_video_timing() {
     text = messages(drain());
     CHECK(text.find("Remote Video Details") == std::string::npos);
     CHECK(text.find("Pending Stage: Remote Stream Subscription") != std::string::npos);
+    CHECK(received.remote_subscription_reused < 0 && received.first_decoded_frame_ms < 0);
     timing.begin();
     timing.record(RealtimeTiming::subscription);
     timing.cancel();
     CHECK(!remote->pending() && drain().empty());
 
-    XmaxLogger::configure(XMAX_LOG_BUSINESS, XMAX_LOG_CHINESE);
+    // The listener receives the same measurements with all logging disabled.
+    XmaxLogger::configure(XMAX_LOG_NONE, XMAX_LOG_CHINESE);
     timing.begin();
     timing.record(RealtimeTiming::subscription);
-    CHECK(!remote->pending());
+    CHECK(remote->pending());
+    now += 30ms;
+    remote->published(now);
+    remote->subscribed(now, now + 3ms);
+    now += 3ms;
+    timing.record(RealtimeTiming::first_frame);
+    now += 4ms;
+    remote->frame(now, false);
+    now += 5ms;
+    remote->frame(now, true);
     timing.finish();
+    CHECK(received.remote_publication_wait_ms == 30 && received.remote_subscription_request_ms == 3);
+    CHECK(received.first_decoded_frame_ms == 4 && received.task_first_frame_confirmation_ms == 5);
+    CHECK(received.remote_subscription_reused == 0 && received.total_ms == 42);
     CHECK(drain().empty());
 }
 
@@ -399,6 +423,29 @@ static void lifecycle_and_signal_privacy() {
     for (const auto* secret : {"PRIVATE_PROMPT_SENTINEL", "UPDATED_PRIVATE_PROMPT", "REFERENCE_SENTINEL",
                                "API_KEY_SENTINEL_92817"})
         CHECK(text.find(secret) == std::string::npos);
+
+    // The manager forwards the same details through its existing timing event without any logs.
+    XmaxLogger::configure(XMAX_LOG_NONE, XMAX_LOG_ENGLISH);
+    XmaxRealtimeManager session(api, [] { return std::make_shared<PublishingRtc>(); });
+    session.prepare({1920, 1024, 30});
+    session.start("offline", "", false, false);
+    xmax_event_info info{};
+    unsigned completed = 0;
+    while (session.poll(info)) {
+        if (info.event.type != XMAX_EVENT_TIMING)
+            continue;
+        const auto& timing = info.timing;
+        if (timing.total_ms < 0) {
+            CHECK(timing.remote_publication_wait_ms < 0 && timing.remote_subscription_reused < 0);
+            continue;
+        }
+        CHECK(timing.remote_publication_wait_ms >= 0 && timing.remote_subscription_request_ms >= 0);
+        CHECK(timing.first_decoded_frame_ms >= 0 && timing.task_first_frame_confirmation_ms >= 0);
+        CHECK(timing.remote_subscription_reused == 0 && timing.total_ms == info.event.total_ms);
+        ++completed;
+    }
+    session.disconnect(true);
+    CHECK(completed == 1 && drain().empty());
 }
 static void concurrency_and_bounded_queue() {
     XmaxLogger::configure(XMAX_LOG_ALL, XMAX_LOG_ENGLISH);

@@ -363,6 +363,11 @@ internal unsafe struct xmax_realtime_timing
     public double @remote_stream_wait_ms;
     public double @first_frame_ms;
     public double @total_ms;
+    public double @remote_publication_wait_ms;
+    public double @remote_subscription_request_ms;
+    public double @first_decoded_frame_ms;
+    public double @task_first_frame_confirmation_ms;
+    public int @remote_subscription_reused;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 8)]

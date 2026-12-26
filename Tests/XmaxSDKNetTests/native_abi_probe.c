@@ -245,6 +245,11 @@ int main(void) {
     printf("offsetof xmax_realtime_timing remote_stream_wait_ms %zu\n", offsetof(xmax_realtime_timing, remote_stream_wait_ms));
     printf("offsetof xmax_realtime_timing first_frame_ms %zu\n", offsetof(xmax_realtime_timing, first_frame_ms));
     printf("offsetof xmax_realtime_timing total_ms %zu\n", offsetof(xmax_realtime_timing, total_ms));
+    printf("offsetof xmax_realtime_timing remote_publication_wait_ms %zu\n", offsetof(xmax_realtime_timing, remote_publication_wait_ms));
+    printf("offsetof xmax_realtime_timing remote_subscription_request_ms %zu\n", offsetof(xmax_realtime_timing, remote_subscription_request_ms));
+    printf("offsetof xmax_realtime_timing first_decoded_frame_ms %zu\n", offsetof(xmax_realtime_timing, first_decoded_frame_ms));
+    printf("offsetof xmax_realtime_timing task_first_frame_confirmation_ms %zu\n", offsetof(xmax_realtime_timing, task_first_frame_confirmation_ms));
+    printf("offsetof xmax_realtime_timing remote_subscription_reused %zu\n", offsetof(xmax_realtime_timing, remote_subscription_reused));
     printf("sizeof xmax_event_info %zu\n", sizeof(xmax_event_info));
     printf("offsetof xmax_event_info struct_size %zu\n", offsetof(xmax_event_info, struct_size));
     printf("offsetof xmax_event_info event %zu\n", offsetof(xmax_event_info, event));

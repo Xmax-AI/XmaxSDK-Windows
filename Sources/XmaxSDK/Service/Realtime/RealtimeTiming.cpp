@@ -18,7 +18,7 @@ namespace xmax::detail {
 namespace {
 
 /**
- * All duration fields that start unavailable on a new request.
+ * The primary startup stages measured by the lifecycle thread.
  */
 constexpr RealtimeTiming::Stage stages[]{
     RealtimeTiming::session,
@@ -101,6 +101,11 @@ RealtimeTiming::RealtimeTiming(
 void RealtimeTiming::clear() {
     measured_.clear();
     snapshot_.total_ms = -1;
+    snapshot_.remote_publication_wait_ms = -1;
+    snapshot_.remote_subscription_request_ms = -1;
+    snapshot_.first_decoded_frame_ms = -1;
+    snapshot_.task_first_frame_confirmation_ms = -1;
+    snapshot_.remote_subscription_reused = -1;
     for (const auto& stage : stages)
         snapshot_.*stage.field = -1;
 }
@@ -146,7 +151,7 @@ void RealtimeTiming::record(
     );
     entered_ = now;
     active_ = next;
-    if (remote_ && next.field == subscription.field && XmaxLogger::is_enabled(XMAX_LOG_PERFORMANCE))
+    if (remote_ && next.field == subscription.field)
         remote_->begin(now);
 }
 
@@ -238,6 +243,12 @@ void RealtimeTiming::complete(
     const auto last = *active_;
     active_.reset();
     const auto remote = remote_ ? remote_->finish() : RtcRemoteVideoTiming::Metrics{};
+    snapshot_.remote_publication_wait_ms = remote.publication.value_or(-1);
+    snapshot_.remote_subscription_request_ms = remote.subscription.value_or(-1);
+    snapshot_.first_decoded_frame_ms = remote.decoded.value_or(-1);
+    snapshot_.task_first_frame_confirmation_ms = remote.confirmation.value_or(-1);
+    if (remote.reused || remote.subscription)
+        snapshot_.remote_subscription_reused = remote.reused ? 1 : 0;
 
     XmaxLogger::write(
         LogCategory::Timing,

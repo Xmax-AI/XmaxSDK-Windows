@@ -22,6 +22,8 @@ namespace Xmax.SDK;
 /// Each stage is measured once. Unmeasured stages are null. Preview creation and the wait after a separate
 /// connection are excluded. A new task on an existing connection skips connection stages.
 /// Session creation and RTC initialization can overlap. Total time counts the overlap once.
+/// The final snapshot includes available remote video details, even when logging is disabled.
+/// These intervals overlap the subscription and first-frame stages and do not increase the total.
 /// </remarks>
 public sealed record RealtimeLaunchTiming(
     double? SessionMilliseconds,
@@ -42,6 +44,24 @@ public sealed record RealtimeLaunchTiming(
 
     /// <summary>Gets the time from submission to binding the remote video subscription.</summary>
     public double? RemoteStreamWaitMilliseconds { get; init; }
+
+    /// <summary>Gets the time from start submission until the remote video is published.</summary>
+    public double? RemotePublicationWaitMilliseconds { get; init; }
+
+    /// <summary>Gets the time spent requesting a new remote video subscription.</summary>
+    public double? RemoteSubscriptionRequestMilliseconds { get; init; }
+
+    /// <summary>Gets whether an existing subscription was reused, or null if unknown.</summary>
+    public bool? IsRemoteSubscriptionReused { get; init; }
+
+    /// <summary>Gets the time from subscription readiness to the first decoded frame.</summary>
+    public double? FirstDecodedFrameMilliseconds { get; init; }
+
+    /// <summary>
+    /// Gets the time from the first decoded frame to a frame matching the current task.
+    /// Returns null when task confirmation is unavailable, including on TRTC.
+    /// </summary>
+    public double? TaskFirstFrameConfirmationMilliseconds { get; init; }
 }
 
 /// <summary>Observed quality of one realtime network direction.</summary>

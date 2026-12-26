@@ -1818,6 +1818,32 @@ typedef struct xmax_realtime_timing {
      */
     double total_ms;
 
+    /**
+     * Time from start signal submission to remote publication, zero if already published.
+     * Remote intervals are reported on completion and overlap the subscription and first-frame stages.
+     */
+    double remote_publication_wait_ms;
+
+    /**
+     * Time spent requesting a new video subscription, negative for a reused subscription.
+     */
+    double remote_subscription_request_ms;
+
+    /**
+     * Time from subscription or reuse to the first decoded remote video frame.
+     */
+    double first_decoded_frame_ms;
+
+    /**
+     * Time from the first decoded frame to a frame matching this task, negative without task confirmation.
+     */
+    double task_first_frame_confirmation_ms;
+
+    /**
+     * 1 for a reused remote video subscription, 0 for a new one, or -1 if unknown.
+     */
+    int32_t remote_subscription_reused;
+
 } xmax_realtime_timing;
 
 /**
