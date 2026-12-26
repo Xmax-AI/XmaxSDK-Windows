@@ -430,6 +430,11 @@ struct CaptureState {
     bool stopping = false;
 
     /**
+     * Whether to discard the first sample from this reader. Some cameras start with a nearly black frame.
+     */
+    bool discard_first_sample = true;
+
+    /**
      * The video width, in pixels.
      */
     UINT32 width = 0;
@@ -818,6 +823,11 @@ class ReaderCallback final : public IMFSourceReaderCallback {
 
             if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)
                 state->type();
+
+            if (sample && state->discard_first_sample) {
+                state->discard_first_sample = false;
+                sample = nullptr;
+            }
 
             Frame frame;
             if (sample)
