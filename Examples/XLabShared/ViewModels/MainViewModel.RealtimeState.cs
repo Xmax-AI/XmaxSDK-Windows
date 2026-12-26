@@ -17,12 +17,16 @@ internal sealed partial class MainViewModel
     private RealtimeConnectionState connectionState;
     private TaskCompletionSource? closingSession;
 
+    /// <summary>
+    /// Gets the latest connection state reported by the SDK.
+    /// </summary>
     public RealtimeConnectionState State
     {
         get => connectionState;
         private set
         {
-            if (connectionState == value) return;
+            if (connectionState == value)
+                return;
             connectionState = value;
             Changed();
             Changed(nameof(RemoteReady));
@@ -31,9 +35,18 @@ internal sealed partial class MainViewModel
         }
     }
 
+    /// <summary>
+    /// Gets whether the SDK reports an active generation.
+    /// </summary>
     public bool RemoteReady => State == RealtimeConnectionState.Generating;
 
-    private void ReceiveState(RealtimeState snapshot)
+    /// <summary>
+    /// Updates track bindings, session status, and recording availability.
+    /// </summary>
+    /// <param name="snapshot">The latest SDK state snapshot.</param>
+    private void ReceiveState(
+        RealtimeState snapshot
+    )
     {
         if (snapshot.Reason is RealtimeReason.Failure failure)
             ReportError(failure.Error);
@@ -60,10 +73,22 @@ internal sealed partial class MainViewModel
             RealtimeConnectionState.Generating => "实时生成中",
             _ => $"状态：{State}"
         };
-        if (!RemoteReady && IsRecording) _ = FinishInterruptedRecordingAsync();
+        if (!RemoteReady && IsRecording)
+            _ = FinishInterruptedRecordingAsync();
     }
 
-    private async Task CloseRealtimeAsync(IXmaxRealtimeManaging previous)
+    /// <summary>
+    /// Closes the previous session, waits for idle, and releases its manager.
+    /// </summary>
+    /// <param name="previous">The manager being retired.</param>
+    /// <returns>A task that tracks shutdown and disposal.</returns>
+    /// <remarks>
+    /// After the close request returns, the manager has up to five seconds to report idle. Disposal
+    /// also runs on timeout.
+    /// </remarks>
+    private async Task CloseRealtimeAsync(
+        IXmaxRealtimeManaging previous
+    )
     {
         var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int closingRevision = revision;
@@ -71,7 +96,8 @@ internal sealed partial class MainViewModel
         {
             await previous.SetStateListenerAsync(snapshot =>
             {
-                if (revision != closingRevision || idle.Task.IsCompleted) return;
+                if (revision != closingRevision || idle.Task.IsCompleted)
+                    return;
                 if (snapshot.ConnectionState is RealtimeConnectionState.Disconnecting or RealtimeConnectionState.Idle)
                     State = snapshot.ConnectionState;
                 if (snapshot.ConnectionState == RealtimeConnectionState.Idle)
@@ -80,6 +106,9 @@ internal sealed partial class MainViewModel
             await previous.CloseAsync();
             await idle.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
-        finally { await previous.DisposeAsync(); }
+        finally
+        {
+            await previous.DisposeAsync();
+        }
     }
 }
